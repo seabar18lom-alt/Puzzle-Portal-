@@ -543,7 +543,8 @@ func _test_settings_apply() -> void:
 	_normal.append("그래픽 품질 낮음/높음이 그림자·MSAA에 실제 적용")
 
 	g.menu.buttons["settings_close"].pressed.emit()
-	check(str(g.menu.state) == "none", "설정 닫기", str(g.menu.state))
+	check(str(g.menu.state) == "main", "설정 닫으면 시작 메뉴로 복귀", str(g.menu.state))
+	check(str(g.state) == "menu", "게임 상태는 메뉴 유지", str(g.state))
 
 
 # ── 설정 저장·유지 ──────────────────────────────────────────────────

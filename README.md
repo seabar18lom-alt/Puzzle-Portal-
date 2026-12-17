@@ -87,7 +87,7 @@ assets/                  CC0 텍스처·HDRI, 한글 폰트
 godot --headless --path . -s res://tests/test_runner.gd
 ```
 
-→ **171 checks, 0 failed**
+→ **172 checks, 0 failed**
 (스테이지 데이터 7 · 기믹 23 · 예외 13 · 무대 완주 7 · 게임 입력 통합 4 · 메뉴 흐름 30 · HUD 10 · 3D/폰트 14 · 효과음·카메라 22 · 설정 34 · 조작키 13)
 
 빌드된 실행 파일 자체 점검:

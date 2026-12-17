@@ -379,7 +379,7 @@ func show_settings(from_pause := false) -> void:
 		if from_pause:
 			show_pause(continue_stage)
 		else:
-			hide_all()
+			show_main(records, has_continue, continue_stage)
 		settings_closed.emit())
 
 
