@@ -37,6 +37,7 @@ func _run_all() -> void:
 	_test_play_through_game()
 	_test_hud()
 	_test_world_and_fonts()
+	_test_audio_and_camera()
 	_test_settings_apply()
 	_test_settings_persist()
 	_test_key_binding()
@@ -427,6 +428,73 @@ func _test_world_and_fonts() -> void:
 	check(f.has_char("탈".unicode_at(0)) and f.has_char("출".unicode_at(0)), "한글 글리프(탈·출) 존재")
 	_normal.append("무대 2의 3D 메시(문 6·게이트 2·발판 2·상자 1) 구성과 좌표 일치")
 	_normal.append("CC0 금속 텍스처·HDRI 로드, 한글 폰트(NanumGothic) 글리프 확인")
+
+
+# ── 효과음 · 카메라 화면 ────────────────────────────────────────────
+func _test_audio_and_camera() -> void:
+	section("효과음 · 카메라 화면")
+	var g := _new_game("user://t_audio_settings.cfg", "user://t_audio_records.cfg")
+	check(g.sfx != null, "효과음 재생기 생성")
+	for n in ["jump", "portal", "gate", "win", "checkpoint", "fall", "land"]:
+		check(g.sfx.has(n), "효과음 준비: " + n)
+	var wav: AudioStreamWAV = g.sfx.streams["portal"]
+	check(wav != null and wav.data.size() > 4000, "문 통과 소리 데이터 생성", str(wav.data.size()))
+	check(wav.mix_rate == 22050 and not wav.stereo, "22.05kHz 모노 WAV")
+	check(AudioServer.get_bus_index("SFX") >= 0, "SFX 버스 존재")
+	check(g.sfx.players.size() > 0 and g.sfx.players[0].bus == "SFX", "효과음이 SFX 버스로 출력")
+	g.sfx.play("portal")
+	check(g.sfx.last_played == "portal", "재생 요청 기록")
+	_normal.append("코드로 만든 효과음 7종을 SFX 버스로 재생")
+
+	g.start_level(0)
+	Input.action_press("pp_right")
+	var played := ""
+	var t := 0.0
+	while t < 4.0 and played == "":
+		g.advance(1.0 / 60.0)
+		t += 1.0 / 60.0
+		if int(g.sim.portals) >= 1:
+			played = g.sfx.last_played
+	Input.action_release("pp_right")
+	check(played == "portal", "문 통과 시 문 소리 재생", played)
+
+	g.start_level(1)
+	g.sim.place(9.8, 8.575, 0.45)
+	g.advance(1.0 / 60.0)
+	check(g.sfx.last_played == "checkpoint", "체크포인트 소리 재생", g.sfx.last_played)
+
+	g.start_level(2)
+	g.sim.place(15.4, 10.415, 1.17)
+	g.advance(1.0 / 60.0)
+	check(g.sfx.last_played == "gate", "게이트 열림 소리 재생", g.sfx.last_played)
+
+	g.settings.sfx_volume = 0.0
+	g.settings.apply_audio()
+	var idx := AudioServer.get_bus_index("SFX")
+	check(AudioServer.is_bus_mute(idx), "효과음 0%이면 SFX 버스 음소거")
+	g.settings.sfx_volume = 0.7
+	g.settings.apply_audio()
+	check(not AudioServer.is_bus_mute(idx), "볼륨을 올리면 음소거 해제")
+	_normal.append("효과음 볼륨 0%에서 SFX 버스 음소거")
+
+	# 카메라: 무대 1은 한 화면에 다 들어와야 한다
+	g.start_level(0)
+	g.advance(1.0 / 60.0)
+	var view: Rect2 = g.visible_world_rect()
+	var lvl: Dictionary = g.sim.level
+	var level_rect := Rect2(0, 0, float(lvl.w), float(lvl.h))
+	check(view.encloses(level_rect), "무대 1이 화면 안에 모두 들어옴", "%s ⊃ %s" % [str(view), str(level_rect)])
+	# 넓은 무대: 높이는 다 보이고 플레이어는 화면 안
+	g.start_level(1)
+	g.advance(1.0 / 60.0)
+	var view2: Rect2 = g.visible_world_rect()
+	var lvl2: Dictionary = g.sim.level
+	check(view2.size.y >= float(lvl2.h) - 0.6, "무대 2는 높이가 화면에 다 들어옴", str(view2.size.y))
+	check(view2.has_point(Vector2(float(g.sim.p.cx), float(g.sim.p.cy))), "플레이어가 화면 안에 있음")
+	g.sim.place(28.0, 7.9, 1.8)
+	g.advance(0.5)
+	check(g.visible_world_rect().has_point(Vector2(float(g.sim.p.cx), float(g.sim.p.cy))), "무대 끝으로 가도 카메라가 따라감")
+	_normal.append("카메라가 무대 1을 한 화면에 담고, 넓은 무대에서 플레이어를 따라감")
 
 
 # ── 설정 적용 ───────────────────────────────────────────────────────

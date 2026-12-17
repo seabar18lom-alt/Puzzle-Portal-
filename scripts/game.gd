@@ -11,6 +11,7 @@ const GameSettingsScript = preload("res://scripts/sim/game_settings.gd")
 const WorldBuilderScript = preload("res://scripts/world_builder.gd")
 const GameHudScript = preload("res://scripts/ui/hud.gd")
 const GameMenuScript = preload("res://scripts/ui/menu.gd")
+const SfxScript = preload("res://scripts/audio.gd")
 const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 
 signal state_changed(new_state: String)
@@ -25,6 +26,7 @@ var sim: PortalSim
 var world: WorldBuilder
 var hud: GameHud
 var menu: GameMenu
+var sfx: SfxPlayer
 var camera: Camera3D
 var key_light: DirectionalLight3D
 var fill_light: DirectionalLight3D
@@ -43,9 +45,14 @@ var _prev_input := {"left": false, "right": false, "jump": false}
 var _stuck_t := 0.0
 var _stuck_shown := false
 var _last_dead := 0
+var _prev_portals := 0
+var _prev_gates: Array = []
+var _prev_on_ground := true
 
 
 func _ready() -> void:
+	sfx = SfxScript.new()
+	add_child(sfx)
 	settings = GameSettingsScript.new(settings_path)
 	settings.apply_audio()
 	settings.apply_display()
@@ -75,6 +82,7 @@ func _ready() -> void:
 	menu.menu_requested.connect(back_to_menu)
 	menu.quit_requested.connect(_quit_game)
 	menu.settings_applied.connect(apply_settings)
+	menu.on_ui_sound = func(): sfx.play("ui")
 
 	load_records()
 	# 메뉴 뒤 배경으로 무대 1을 세워 둔다
@@ -110,6 +118,9 @@ func _run_selftest() -> void:
 	var font_ok := UiThemeRef.font_regular() != null and UiThemeRef.font_regular().has_char("포".unicode_at(0))
 	ok = ok and font_ok
 	lines.append("한글 폰트: %s" % ("OK" if font_ok else "FAIL"))
+	var sfx_ok: bool = sfx != null and sfx.has("portal") and AudioServer.get_bus_index("SFX") >= 0
+	ok = ok and sfx_ok
+	lines.append("효과음 버스: %s" % ("OK" if sfx_ok else "FAIL"))
 	for line in lines:
 		print("[SELFTEST] ", line)
 	print("[SELFTEST] ", "ALL OK" if ok else "FAILED")
@@ -207,6 +218,7 @@ func start_level(index: int) -> void:
 	_stuck_shown = false
 	_last_dead = 0
 	cam_init = false
+	_reset_event_tracking()
 	menu.hide_all()
 	hud.set_play_visible(true)
 	hud.bind_level(sim)
@@ -217,6 +229,8 @@ func start_level(index: int) -> void:
 
 
 func restart_level() -> void:
+	if sfx != null:
+		sfx.play("ui")
 	start_level(current_stage)
 
 
@@ -271,12 +285,14 @@ func _quit_game() -> void:
 
 
 func _on_hint_pressed() -> void:
+	sfx.play("ui")
 	if state == "playing":
 		hud.show_tip(str(sim.level.tip), 9.0)
 
 
 func _on_banner_pressed() -> void:
 	hud.hide_banner()
+	sfx.play("ui")
 	if sim.cp_active != null:
 		_restore_checkpoint()
 	else:
@@ -296,6 +312,7 @@ func _restore_checkpoint() -> void:
 	cam_init = false
 	menu.hide_all()
 	hud.set_play_visible(true)
+	_reset_event_tracking()
 	hud.show_tip("체크포인트 %d에서 다시 시작합니다." % int(cp.id), 5.0)
 	hud.toast("체크포인트 %d" % int(cp.id))
 	_set_state("playing")
@@ -319,6 +336,7 @@ func advance(delta: float) -> void:
 			guard += 1
 		if _acc > PortalSimScript.DT * 8.0:
 			_acc = 0.0
+		_play_events()
 		_after_step(minf(delta, 0.1))
 		hud.update_state(sim, moves)
 		world.update_visuals()
@@ -340,6 +358,34 @@ func gather_input() -> Dictionary:
 	}
 
 
+func _reset_event_tracking() -> void:
+	_prev_portals = sim.portals
+	_prev_gates = []
+	for gt in sim.gates:
+		_prev_gates.append(bool(gt.open))
+	_prev_on_ground = true
+
+
+## 소리·연출용 이벤트 감지 (시뮬레이션은 건드리지 않는다)
+func _play_events() -> void:
+	if sim.portals > _prev_portals:
+		_prev_portals = sim.portals
+		sfx.play("portal")
+	for i in mini(_prev_gates.size(), sim.gates.size()):
+		var now_open := bool(sim.gates[i].open)
+		if now_open != bool(_prev_gates[i]):
+			_prev_gates[i] = now_open
+			if now_open:
+				sfx.play("gate")
+	var grounded := bool(sim.p.on_ground)
+	if grounded != _prev_on_ground:
+		if grounded:
+			sfx.play("land")
+		elif float(sim.p.vy) < 0.0:
+			sfx.play("jump")
+		_prev_on_ground = grounded
+
+
 func _count_moves(inp: Dictionary) -> void:
 	for k in ["left", "right", "jump"]:
 		if bool(inp[k]) and not bool(_prev_input[k]):
@@ -350,10 +396,12 @@ func _count_moves(inp: Dictionary) -> void:
 func _after_step(delta: float) -> void:
 	if sim.dead != _last_dead:
 		_last_dead = sim.dead
+		sfx.play("fall")
 		hud.toast("떨어졌습니다 — 시작 지점으로")
 		return
 	var cp: Variant = sim.check_checkpoints()
 	if cp != null:
+		sfx.play("checkpoint")
 		hud.toast("체크포인트 %d 저장" % int(cp.id))
 		hud.hide_tip()
 	var reason: String = sim.size_block_reason()
@@ -369,6 +417,7 @@ func _after_step(delta: float) -> void:
 
 func _on_win() -> void:
 	_set_state("won")
+	sfx.play("win")
 	hud.set_play_visible(false)
 	var stage_id := int(sim.level.id)
 	var rec := {"time": snappedf(float(sim.time), 0.01), "moves": moves}
@@ -416,6 +465,16 @@ func _camera_frame(delta: float, snap := false) -> void:
 
 func camera_focus() -> Vector2:
 	return cam_center
+
+
+## 현재 카메라에 보이는 세계 영역 (x,y = 레벨 좌표, y는 아래로 증가)
+func visible_world_rect() -> Rect2:
+	var vp_size := get_viewport().get_visible_rect().size
+	var aspect := vp_size.x / maxf(vp_size.y, 1.0)
+	var dist := camera.position.z
+	var h := 2.0 * dist * tan(deg_to_rad(camera.fov * 0.5))
+	var w := h * aspect
+	return Rect2(cam_center.x - w * 0.5, cam_center.y - h * 0.5, w, h)
 
 
 # ── 입력 ────────────────────────────────────────────────────────────

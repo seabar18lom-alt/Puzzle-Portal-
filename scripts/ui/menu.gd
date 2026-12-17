@@ -24,6 +24,7 @@ var current_stage := 0
 var has_continue := false
 var continue_stage := 0
 var capturing_action := ""
+var on_ui_sound: Callable = Callable()
 
 var root: Control
 var dim: ColorRect
@@ -137,6 +138,7 @@ func _button(id: String, text: String, primary := false) -> Button:
 	if primary:
 		b.add_theme_stylebox_override("normal", UiThemeRef.stylebox(Color(0.12, 0.34, 0.48, 0.98), UiThemeRef.CYAN, 10))
 		b.add_theme_stylebox_override("hover", UiThemeRef.stylebox(Color(0.16, 0.45, 0.62, 0.98), UiThemeRef.CYAN, 10))
+	b.pressed.connect(_ui_sound)
 	content.add_child(b)
 	buttons[id] = b
 	return b
@@ -232,6 +234,7 @@ func show_stage_select() -> void:
 		var btn := Button.new()
 		btn.text = "시작"
 		btn.custom_minimum_size = Vector2(0, 34)
+		btn.pressed.connect(_ui_sound)
 		btn.pressed.connect(func(): start_requested.emit(i))
 		vb.add_child(btn)
 		buttons["stage_%d" % i] = btn
@@ -357,6 +360,7 @@ func show_settings(from_pause := false) -> void:
 		var kb := Button.new()
 		kb.text = settings.key_label(a)
 		kb.custom_minimum_size = Vector2(160, 32)
+		kb.pressed.connect(_ui_sound)
 		kb.pressed.connect(begin_key_capture.bind(a))
 		ra.add_child(kb)
 		key_buttons[a] = kb
@@ -377,6 +381,11 @@ func show_settings(from_pause := false) -> void:
 		else:
 			hide_all()
 		settings_closed.emit())
+
+
+func _ui_sound() -> void:
+	if on_ui_sound.is_valid():
+		on_ui_sound.call()
 
 
 func _refresh_key_buttons() -> void:
