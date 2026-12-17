@@ -546,10 +546,11 @@ func _update_install_aim() -> void:
 	hud.update_install(installer.status_text(), str(installer.last.get("message", "")), bool(installer.last.get("ok", true)))
 
 
-## 화면 좌표 → 무대 평면(z=0) 좌표 (시뮬레이션 좌표계)
+## 화면 좌표 → 무대 평면 좌표 (시뮬레이션 좌표계)
+## 설치 칸은 z=0.3 평면에 그리므로 그 평면으로 투영한다 (가장자리 시차 오차를 줄임).
 func mouse_world_pos() -> Vector2:
 	var vp := get_viewport()
-	var depth := camera.position.z if camera != null else 10.0
+	var depth := (camera.position.z - 0.3) if camera != null else 10.0
 	var wp := camera.project_position(vp.get_mouse_position(), depth)
 	return Vector2(wp.x, -wp.y)
 
