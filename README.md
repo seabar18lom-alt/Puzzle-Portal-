@@ -106,6 +106,10 @@ godot --headless --path . --export-release "Windows Desktop" build/PortalPuzzle.
 
 Godot 4.7.2 **Windows 익스포트 템플릿**이 필요합니다.
 
+GitHub Actions 자동 빌드 설정은 `docs/workflows/build.yml`에 있습니다.
+(저장소에 `.github/workflows/build.yml`로 옮기면 태그 푸시 때 Windows 빌드가 자동으로 만들어집니다.
+ Pickle의 GitHub 연결은 `workflows` 파일 푸시 권한이 없어 이 위치에 둡니다.)
+
 ## 라이선스
 
 코드는 이 저장소에, 외부 에셋은 CC0/OFL 입니다. 자세한 출처는 [CREDITS.md](CREDITS.md).

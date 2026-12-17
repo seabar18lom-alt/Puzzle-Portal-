@@ -121,6 +121,14 @@ func _run_selftest() -> void:
 	var sfx_ok: bool = sfx != null and sfx.has("portal") and AudioServer.get_bus_index("SFX") >= 0
 	ok = ok and sfx_ok
 	lines.append("효과음 버스: %s" % ("OK" if sfx_ok else "FAIL"))
+	var tex: Texture2D = load("res://assets/textures/metalplates006_albedo.jpg")
+	var hdr: Texture2D = load("res://assets/env/studio_small_08_1k.hdr")
+	var assets_ok := tex != null and tex.get_width() > 0 and hdr != null and hdr.get_width() > 0
+	ok = ok and assets_ok
+	lines.append("CC0 텍스처·HDRI: %s" % ("OK" if assets_ok else "FAIL"))
+	var world_ok: bool = world != null and world.player_node != null and world.has_node("Door_A1") and world.get_child_count() >= 12
+	ok = ok and world_ok
+	lines.append("3D 무대 생성: %s" % ("OK" if world_ok else "FAIL"))
 	for line in lines:
 		print("[SELFTEST] ", line)
 	print("[SELFTEST] ", "ALL OK" if ok else "FAILED")
