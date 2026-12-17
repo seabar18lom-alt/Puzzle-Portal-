@@ -36,6 +36,7 @@ var buttons: Dictionary = {}
 var key_buttons: Dictionary = {}
 var volume_master: HSlider
 var volume_sfx: HSlider
+var volume_bgm: HSlider
 var display_option: OptionButton
 var resolution_option: OptionButton
 var quality_option: OptionButton
@@ -98,6 +99,7 @@ func _begin(state_name: String, width: float, dim_alpha := 0.86) -> void:
 	key_buttons.clear()
 	volume_master = null
 	volume_sfx = null
+	volume_bgm = null
 	display_option = null
 	resolution_option = null
 	quality_option = null
@@ -168,7 +170,8 @@ func show_main(p_records: Dictionary, p_has_continue: bool, p_continue_stage: in
 	_text("문을 통과하면 그 물체만 크기가 바뀌고, 나온 문면이 바닥이 됩니다.", 16, UiThemeRef.DIM)
 	_spacer(10)
 	if has_continue:
-		var b_cont := _button("continue", "이어하기 · 무대 %d" % (continue_stage + 1), true)
+		var cont_code := str(LevelData.get_level(continue_stage).get("code", str(continue_stage + 1)))
+		var b_cont := _button("continue", "이어하기 · %s" % cont_code, true)
 		b_cont.pressed.connect(func(): start_requested.emit(continue_stage))
 	var b_start := _button("start", "시작하기" if not has_continue else "처음부터", not has_continue)
 	b_start.pressed.connect(func(): start_requested.emit(0))
@@ -189,29 +192,40 @@ func show_main(p_records: Dictionary, p_has_continue: bool, p_continue_stage: in
 
 # ── 스테이지 선택 ────────────────────────────────────────────────────
 func show_stage_select() -> void:
-	_begin("stages", 760)
+	_begin("stages", 820)
 	_title("스테이지 선택", 38)
-	_text("문 순서와 크기를 맞춰 출구까지 가면 됩니다.", 15, UiThemeRef.DIM)
+	_text("1막은 벽 칸에 직접 문을 그려 풀니다. 클래식은 v0.1.0의 연습 무대입니다.", 15, UiThemeRef.DIM)
 	_spacer(6)
-	var grid := GridContainer.new()
-	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
-	content.add_child(grid)
+	var last_act := ""
+	var grid: GridContainer = null
 	for i in LevelData.count():
 		var lvl: Dictionary = LevelData.get_level(i)
+		var act := str(lvl.get("act", ""))
+		if act != last_act:
+			last_act = act
+			var act_label := Label.new()
+			act_label.text = act
+			act_label.add_theme_font_override("font", UiThemeRef.font_bold())
+			act_label.add_theme_font_size_override("font_size", 15)
+			act_label.add_theme_color_override("font_color", UiThemeRef.CYAN)
+			content.add_child(act_label)
+			grid = GridContainer.new()
+			grid.columns = 3
+			grid.add_theme_constant_override("h_separation", 10)
+			grid.add_theme_constant_override("v_separation", 10)
+			content.add_child(grid)
 		var card := PanelContainer.new()
 		card.add_theme_stylebox_override("panel", UiThemeRef.stylebox(
 			Color(0.07, 0.11, 0.17, 0.96),
 			UiThemeRef.CYAN if i == current_stage else Color(0.25, 0.35, 0.5, 0.6), 12))
-		card.custom_minimum_size = Vector2(230, 130)
+		card.custom_minimum_size = Vector2(240, 132)
 		grid.add_child(card)
 		var vb := VBoxContainer.new()
 		vb.add_theme_constant_override("separation", 4)
 		card.add_child(vb)
 		var head := Label.new()
 		var zones: Array = lvl.zones
-		head.text = "STAGE %d%s" % [int(lvl.id), (" · %d구역" % zones.size()) if zones.size() > 1 else ""]
+		head.text = "STAGE %s%s" % [str(lvl.get("code", str(lvl.id))), (" · %d구역" % zones.size()) if zones.size() > 1 else ""]
 		head.add_theme_font_size_override("font_size", 12)
 		head.add_theme_color_override("font_color", UiThemeRef.DIM)
 		vb.add_child(head)
@@ -223,7 +237,7 @@ func show_stage_select() -> void:
 		var sub := Label.new()
 		sub.text = str(lvl.sub)
 		sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		sub.add_theme_font_size_override("font_size", 12)
+		sub.add_theme_font_size_override("font_size", 11)
 		sub.add_theme_color_override("font_color", UiThemeRef.DIM)
 		vb.add_child(sub)
 		var best := Label.new()
@@ -293,6 +307,29 @@ func show_settings(from_pause := false) -> void:
 	volume_sfx.value_changed.connect(func(val: float):
 		settings.sfx_volume = clampf(val / 100.0, 0.0, 1.0)
 		v2.text = "%d" % int(val)
+		settings.apply_audio()
+		settings.save_to_disk()
+		settings_applied.emit())
+
+	var r2b := _row()
+	var l2b := Label.new()
+	l2b.text = "배경음"
+	l2b.custom_minimum_size = Vector2(130, 0)
+	r2b.add_child(l2b)
+	volume_bgm = HSlider.new()
+	volume_bgm.min_value = 0
+	volume_bgm.max_value = 100
+	volume_bgm.step = 1
+	volume_bgm.value = roundf(settings.bgm_volume * 100.0)
+	volume_bgm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r2b.add_child(volume_bgm)
+	var v2b := Label.new()
+	v2b.text = "%d" % int(volume_bgm.value)
+	v2b.custom_minimum_size = Vector2(44, 0)
+	r2b.add_child(v2b)
+	volume_bgm.value_changed.connect(func(val: float):
+		settings.bgm_volume = clampf(val / 100.0, 0.0, 1.0)
+		v2b.text = "%d" % int(val)
 		settings.apply_audio()
 		settings.save_to_disk()
 		settings_applied.emit())
@@ -441,7 +478,7 @@ func show_pause(stage_index: int) -> void:
 
 
 # ── 클리어 ──────────────────────────────────────────────────────────
-func show_win(stage_index: int, time_value: float, moves: int, portals: int, cp_id: int, best: Variant) -> void:
+func show_win(stage_index: int, time_value: float, moves: int, portals: int, cp_id: int, best: Variant, admin_line := "") -> void:
 	current_stage = stage_index
 	_begin("win", 560)
 	_title("클리어!", 46, UiThemeRef.MINT)
@@ -453,6 +490,8 @@ func show_win(stage_index: int, time_value: float, moves: int, portals: int, cp_
 	win_time_label.add_theme_color_override("font_color", UiThemeRef.MINT)
 	content.add_child(win_time_label)
 	win_sub_label = _text("이동 %d수 · 통과 %d회%s" % [moves, portals, (" · 체크포인트 %d" % cp_id) if cp_id > 0 else ""], 15, UiThemeRef.DIM)
+	if admin_line != "":
+		_text("관리자: " + admin_line, 14, Color("#8fd8ff"))
 	if best is Dictionary:
 		_text("최고 기록 %.1f초 · %d수" % [float(best.get("time", 0.0)), int(best.get("moves", 0))], 14, Color(0.75, 0.88, 1.0))
 	var has_next := stage_index + 1 < LevelData.count()

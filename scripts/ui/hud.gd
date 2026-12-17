@@ -27,9 +27,16 @@ var banner: PanelContainer
 var banner_label: Label
 var banner_btn: Button
 var minimap: Minimap
+var speaker_panel: PanelContainer
+var speaker_name: Label
+var speaker_line: Label
+var install_panel: PanelContainer
+var install_status: Label
+var install_message: Label
 var _toast_time := 0.0
 var _tip_time := 0.0
 var _banner_time := 0.0
+var _line_time := 0.0
 
 
 func setup() -> void:
@@ -46,6 +53,8 @@ func setup() -> void:
 	_build_tip()
 	_build_toast()
 	_build_banner()
+	_build_dialogue()
+	_build_install_bar()
 	_build_minimap()
 	set_play_visible(false)
 
@@ -218,6 +227,84 @@ func _build_banner() -> void:
 	hb.add_child(banner_btn)
 
 
+# ── 관리자 대사 (스피커 자막) ────────────────────────────────
+func _build_dialogue() -> void:
+	speaker_panel = PanelContainer.new()
+	speaker_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	speaker_panel.offset_left = -360
+	speaker_panel.offset_right = 360
+	speaker_panel.offset_top = -150
+	speaker_panel.offset_bottom = -100
+	speaker_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := UiThemeRef.stylebox(Color(0.03, 0.06, 0.10, 0.92), Color(0.42, 0.72, 0.95, 0.45), 10)
+	speaker_panel.add_theme_stylebox_override("panel", sb)
+	speaker_panel.modulate.a = 0.0
+	root.add_child(speaker_panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 2)
+	speaker_panel.add_child(vb)
+
+	speaker_name = Label.new()
+	speaker_name.text = "관리자"
+	speaker_name.add_theme_font_override("font", UiThemeRef.font_bold())
+	speaker_name.add_theme_font_size_override("font_size", 12)
+	speaker_name.add_theme_color_override("font_color", Color("#7fd6ff"))
+	vb.add_child(speaker_name)
+
+	speaker_line = Label.new()
+	speaker_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	speaker_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	speaker_line.add_theme_font_size_override("font_size", 16)
+	speaker_line.add_theme_color_override("font_color", Color("#e6f4ff"))
+	vb.add_child(speaker_line)
+
+
+# ── 문 설치 안내 (설치 모드) ────────────────────────────────
+func _build_install_bar() -> void:
+	install_panel = PanelContainer.new()
+	install_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	install_panel.offset_left = 16
+	install_panel.offset_right = 470
+	install_panel.offset_top = -118
+	install_panel.offset_bottom = -16
+	install_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := UiThemeRef.stylebox(Color(0.05, 0.10, 0.15, 0.94), Color(0.28, 0.72, 0.82, 0.55), 10)
+	install_panel.add_theme_stylebox_override("panel", sb)
+	install_panel.visible = false
+	root.add_child(install_panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 3)
+	install_panel.add_child(vb)
+
+	var head := Label.new()
+	head.text = "문 설치 — 마법 인장"
+	head.add_theme_font_override("font", UiThemeRef.font_bold())
+	head.add_theme_font_size_override("font_size", 13)
+	head.add_theme_color_override("font_color", Color("#7ff0ff"))
+	vb.add_child(head)
+
+	install_status = Label.new()
+	install_status.text = ""
+	install_status.add_theme_font_size_override("font_size", 13)
+	install_status.add_theme_color_override("font_color", Color("#bfe6ff"))
+	vb.add_child(install_status)
+
+	install_message = Label.new()
+	install_message.text = ""
+	install_message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	install_message.add_theme_font_size_override("font_size", 13)
+	install_message.add_theme_color_override("font_color", Color("#ffd9a8"))
+	vb.add_child(install_message)
+
+	var keys := Label.new()
+	keys.text = "클릭/Enter 설치 · Q/E크기 · ↑↓ 위치 · X 회수 · F 종료"
+	keys.add_theme_font_size_override("font_size", 11)
+	keys.add_theme_color_override("font_color", Color(0.58, 0.70, 0.85))
+	vb.add_child(keys)
+
+
 func _build_minimap() -> void:
 	minimap = MinimapRef.new()
 	minimap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -237,7 +324,7 @@ func set_play_visible(v: bool) -> void:
 
 func bind_level(sim: PortalSim) -> void:
 	var level: Dictionary = sim.level
-	stage_label.text = "무대 %d · %s" % [int(level.id), str(level.name)]
+	stage_label.text = "무대 %s · %s" % [str(level.get("code", str(level.id))), str(level.name)]
 	var zones: Array = level.zones
 	zone_chip.visible = zones.size() > 1
 	zone_chip.text = "1/%d 구역" % zones.size()
@@ -328,3 +415,44 @@ func tick(delta: float) -> void:
 		_banner_time -= delta
 		if _banner_time <= 0.0:
 			banner.modulate.a = 0.0
+	if _line_time > 0.0:
+		_line_time -= delta
+		if _line_time <= 0.0:
+			speaker_panel.modulate.a = 0.0
+
+
+## 관리자 스피커 자막
+func say(speaker: String, text: String, seconds := 6.5) -> void:
+	if speaker_panel == null or text == "":
+		return
+	speaker_name.text = speaker
+	speaker_line.text = text
+	speaker_panel.modulate.a = 1.0
+	_line_time = seconds
+
+
+func hide_dialogue() -> void:
+	if speaker_panel != null:
+		speaker_panel.modulate.a = 0.0
+		_line_time = 0.0
+
+
+func dialogue_visible() -> bool:
+	return speaker_panel != null and speaker_panel.modulate.a > 0.5
+
+
+## 문 설치 모드 안내판
+func show_install(v: bool) -> void:
+	if install_panel != null:
+		install_panel.visible = v
+		if not v:
+			install_status.text = ""
+			install_message.text = ""
+
+
+func update_install(status: String, message: String, ok := true) -> void:
+	if install_panel == null:
+		return
+	install_status.text = status
+	install_message.text = message
+	install_message.add_theme_color_override("font_color", Color("#a8ffd0") if ok else Color("#ff9a9a"))

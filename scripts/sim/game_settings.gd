@@ -8,7 +8,7 @@ extends RefCounted
 ##
 ## 저장 위치는 기본 `user://settings.cfg`. 테스트는 다른 경로를 넣어 확인한다.
 
-const ACTIONS: Array[String] = ["left", "right", "jump", "reset", "hint", "pause"]
+const ACTIONS: Array[String] = ["left", "right", "jump", "reset", "hint", "pause", "install", "remove"]
 const ACTION_LABELS := {
 	"left": "왼쪽 이동",
 	"right": "오른쪽 이동",
@@ -16,6 +16,8 @@ const ACTION_LABELS := {
 	"reset": "다시 시작",
 	"hint": "힌트",
 	"pause": "일시정지",
+	"install": "문 설치",
+	"remove": "문 회수",
 }
 const DEFAULT_BINDINGS := {
 	"left": KEY_LEFT,
@@ -24,6 +26,8 @@ const DEFAULT_BINDINGS := {
 	"reset": KEY_R,
 	"hint": KEY_H,
 	"pause": KEY_ESCAPE,
+	"install": KEY_F,
+	"remove": KEY_X,
 }
 const RESOLUTIONS: Array[Vector2i] = [Vector2i(1280, 720), Vector2i(1600, 900), Vector2i(1920, 1080)]
 const QUALITIES: Array[String] = ["low", "medium", "high"]
@@ -34,6 +38,7 @@ const DISPLAY_LABELS := {"window": "창 모드", "fullscreen": "전체 화면"}
 var path := "user://settings.cfg"
 var master_volume := 0.8
 var sfx_volume := 0.7
+var bgm_volume := 0.55
 var display_mode := "window"
 var resolution := Vector2i(1280, 720)
 var quality := "high"
@@ -58,6 +63,7 @@ func load_from_disk() -> bool:
 		return false
 	master_volume = clampf(float(cfg.get_value("audio", "master", master_volume)), 0.0, 1.0)
 	sfx_volume = clampf(float(cfg.get_value("audio", "sfx", sfx_volume)), 0.0, 1.0)
+	bgm_volume = clampf(float(cfg.get_value("audio", "bgm", bgm_volume)), 0.0, 1.0)
 	var dm := str(cfg.get_value("video", "display_mode", display_mode))
 	display_mode = dm if DISPLAY_MODES.has(dm) else "window"
 	var res: Variant = cfg.get_value("video", "resolution", resolution)
@@ -77,6 +83,7 @@ func save_to_disk() -> bool:
 	var cfg := ConfigFile.new()
 	cfg.set_value("audio", "master", master_volume)
 	cfg.set_value("audio", "sfx", sfx_volume)
+	cfg.set_value("audio", "bgm", bgm_volume)
 	cfg.set_value("video", "display_mode", display_mode)
 	cfg.set_value("video", "resolution", resolution)
 	cfg.set_value("video", "quality", quality)
@@ -133,6 +140,14 @@ func apply_audio() -> void:
 		AudioServer.set_bus_send(idx, "Master")
 	AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(sfx_volume, 0.0001)))
 	AudioServer.set_bus_mute(idx, sfx_volume <= 0.001)
+	var bidx := AudioServer.get_bus_index("BGM")
+	if bidx < 0:
+		AudioServer.add_bus()
+		bidx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(bidx, "BGM")
+		AudioServer.set_bus_send(bidx, "Master")
+	AudioServer.set_bus_volume_db(bidx, linear_to_db(maxf(bgm_volume, 0.0001)))
+	AudioServer.set_bus_mute(bidx, bgm_volume <= 0.001)
 
 
 ## 창 모드·전체 화면·해상도를 적용한다. 헤드리스에서는 기록만 남긴다.

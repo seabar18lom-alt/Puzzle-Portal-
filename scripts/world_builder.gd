@@ -22,6 +22,20 @@ var crate_nodes: Array = []
 var plate_nodes: Array = []
 var gate_nodes: Array = []
 
+## 문 설치 미리보기 (벽 칸 · 마법 인장 링)
+var install_root: Node3D
+var install_cells: Array = []
+var aim_ring: Node3D
+var pending_ring: Node3D
+var _mat_cell_free: StandardMaterial3D
+var _mat_cell_used: StandardMaterial3D
+var _mat_cell_ok: StandardMaterial3D
+var _mat_cell_bad: StandardMaterial3D
+var _mat_cell_pending: StandardMaterial3D
+var _mat_ring_ok: StandardMaterial3D
+var _mat_ring_bad: StandardMaterial3D
+var _mat_ring_pending: StandardMaterial3D
+
 var _mat_solid: StandardMaterial3D
 var _mat_backdrop: StandardMaterial3D
 var _mat_door_frame: StandardMaterial3D
@@ -53,6 +67,10 @@ static func gravity_angle(g: Vector2i) -> float:
 func build(new_sim: PortalSim) -> void:
 	sim = new_sim
 	level = sim.level
+	install_root = null
+	install_cells.clear()
+	aim_ring = null
+	pending_ring = null
 	for c in get_children():
 		remove_child(c)
 		c.queue_free()
@@ -378,6 +396,159 @@ func _build_player() -> void:
 
 
 # ── 매 프레임 표시 갱신 ────────────────────────────────────────────────
+# ── 문 설치 미리보기 (벽 칸 · 마법 인장) ──────────────────────────
+func _ensure_install_materials() -> void:
+	if _mat_cell_free != null:
+		return
+	_mat_cell_free = _ghost(Color("#2f6f8a"), 0.35)
+	_mat_cell_used = _ghost(Color("#3a4553"), 0.18)
+	_mat_cell_ok = _ghost(Color("#3ec8ff"), 1.5)
+	_mat_cell_bad = _ghost(Color("#ff4b5c"), 1.5)
+	_mat_cell_pending = _ghost(Color("#ff9a3c"), 1.4)
+	_mat_ring_ok = _ghost(Color("#7ff0ff"), 2.2)
+	_mat_ring_bad = _ghost(Color("#ff5a6e"), 2.2)
+	_mat_ring_pending = _ghost(Color("#ffb347"), 2.0)
+
+
+func _ghost(color: Color, energy: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.albedo_color.a = 0.42
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = energy
+	return m
+
+
+## 벽 칸과 링을 만든다 (설치 모드에 들어갈 때).
+func begin_install() -> void:
+	_ensure_install_materials()
+	end_install()
+	install_root = Node3D.new()
+	install_root.name = "InstallPreview"
+	add_child(install_root)
+	install_cells.clear()
+	var cell := sim.cell_size()
+	for si in sim.surfaces().size():
+		var s: Dictionary = sim.surfaces()[si]
+		var n: Vector2i = s.n
+		for c in sim.surface_cell_count(si):
+			var u := float(s.u0) + (float(c) + 0.5) * cell
+			var mi := MeshInstance3D.new()
+			var mesh := BoxMesh.new()
+			if int(n.x) != 0:
+				mesh.size = Vector3(0.05, cell * 0.92, 0.86)
+				mi.position = to_v3(float(s.plane) + float(n.x) * 0.03, u, 0.30)
+			else:
+				mesh.size = Vector3(cell * 0.92, 0.05, 0.86)
+				mi.position = to_v3(u, float(s.plane) + float(n.y) * 0.03, 0.30)
+			mi.mesh = mesh
+			mi.material_override = _mat_cell_free
+			install_root.add_child(mi)
+			install_cells.append({"node": mi, "surface": si, "cell": c})
+	aim_ring = _make_ring(install_root)
+	pending_ring = _make_ring(install_root)
+
+
+func _make_ring(parent: Node3D) -> Node3D:
+	var node := Node3D.new()
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.30
+	torus.outer_radius = 0.36
+	torus.rings = 24
+	torus.ring_segments = 8
+	mi.mesh = torus
+	mi.material_override = _mat_ring_ok
+	node.add_child(mi)
+	node.visible = false
+	parent.add_child(node)
+	return node
+
+
+func end_install() -> void:
+	if install_root != null and is_instance_valid(install_root):
+		remove_child(install_root)
+		install_root.queue_free()
+	install_root = null
+	install_cells.clear()
+	aim_ring = null
+	pending_ring = null
+
+
+## 설치 모드의 칸 색을 갱신한다 (가능=청록/주황, 불가=빨강, 이미 문=회색).
+func update_install(installer: DoorInstaller) -> void:
+	if install_root == null or installer == null:
+		return
+	var prev: Dictionary = installer.preview()
+	var aim: Dictionary = prev.get("aim", {})
+	var pend: Dictionary = prev.get("pending", {})
+	var used := {}
+	for entry in prev.get("cells", []):
+		if str(entry.state) == "used":
+			used["%d:%d" % [int(entry.surface), int(entry.cell)]] = true
+	var aim_ok := str(aim.get("state", "")) == "aim"
+	for entry in install_cells:
+		var mi: MeshInstance3D = entry.node
+		var key := "%d:%d" % [int(entry.surface), int(entry.cell)]
+		var in_aim := _cell_in_range(int(entry.surface), int(entry.cell), aim)
+		var in_pend := _cell_in_range(int(entry.surface), int(entry.cell), pend)
+		if in_aim:
+			mi.material_override = _mat_cell_ok if aim_ok else _mat_cell_bad
+		elif in_pend:
+			mi.material_override = _mat_cell_pending
+		elif used.has(key):
+			mi.material_override = _mat_cell_used
+		else:
+			mi.material_override = _mat_cell_free
+	_place_ring(aim_ring, aim, _mat_ring_ok if aim_ok else _mat_ring_bad)
+	_place_ring(pending_ring, pend, _mat_ring_pending)
+
+
+func _cell_in_range(si: int, c: int, rng: Dictionary) -> bool:
+	if rng.is_empty() or int(rng.get("surface", -1)) != si:
+		return false
+	var c0 := int(rng.get("c0", 0))
+	return c >= c0 and c < c0 + int(rng.get("cells", 0))
+
+
+## 범위 중심에 마법 인장 링을 놓는다 (벽 면과 나란하게).
+func _place_ring(node: Node3D, rng: Dictionary, mat: Material) -> void:
+	if node == null:
+		return
+	var si := int(rng.get("surface", -1))
+	if rng.is_empty() or si < 0:
+		node.visible = false
+		return
+	var cells := int(rng.get("cells", 1))
+	var c0 := int(rng.get("c0", 0))
+	var center := sim.surface_door_pos(si, c0, cells)
+	var n: Vector2i = sim.surface_normal(si)
+	var size := float(cells) * sim.cell_size()
+	var f := maxf(0.35, size / 0.66)
+	if int(n.x) != 0:
+		node.position = Vector3(center.x + float(n.x) * 0.06, -center.y, 0.36)
+		node.rotation_degrees = Vector3(0, 0, 90)
+	else:
+		node.position = Vector3(center.x, -center.y + float(n.y) * 0.06, 0.36)
+		node.rotation_degrees = Vector3.ZERO
+	node.scale = Vector3(f, f, f)
+	node.visible = true
+	var mi: MeshInstance3D = node.get_child(0)
+	mi.material_override = mat
+
+
+## 직접 세운 문 메시만 다시 만든다 (문을 세우거나 거둘 때).
+func rebuild_doors() -> void:
+	for c in get_children():
+		if str(c.name).begins_with("Door_"):
+			remove_child(c)
+			c.queue_free()
+	_build_doors()
+
+
 func update_visuals() -> void:
 	if player_node == null:
 		return

@@ -8,6 +8,8 @@ extends Node3D
 
 const PortalSimScript = preload("res://scripts/sim/portal_sim.gd")
 const GameSettingsScript = preload("res://scripts/sim/game_settings.gd")
+const DoorInstallerScript = preload("res://scripts/sim/door_installer.gd")
+const DialogueDataScript = preload("res://scripts/sim/dialogue_data.gd")
 const WorldBuilderScript = preload("res://scripts/world_builder.gd")
 const GameHudScript = preload("res://scripts/ui/hud.gd")
 const GameMenuScript = preload("res://scripts/ui/menu.gd")
@@ -16,13 +18,14 @@ const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 
 signal state_changed(new_state: String)
 
-const VERSION := "0.1.0"
+const VERSION := "0.2.0"
 
 var settings_path := "user://settings.cfg"
 var records_path := "user://records.cfg"
 
 var settings: GameSettings
 var sim: PortalSim
+var installer: DoorInstaller
 var world: WorldBuilder
 var hud: GameHud
 var menu: GameMenu
@@ -48,6 +51,7 @@ var _last_dead := 0
 var _prev_portals := 0
 var _prev_gates: Array = []
 var _prev_on_ground := true
+var _unlock_said := false
 
 
 func _ready() -> void:
@@ -87,9 +91,12 @@ func _ready() -> void:
 	load_records()
 	# 메뉴 뒤 배경으로 무대 1을 세워 둔다
 	sim = PortalSimScript.new(0)
+	installer = DoorInstallerScript.new(sim)
 	world.build(sim)
 	_camera_frame(0.0, true)
 	show_menu()
+	if sfx != null:
+		sfx.start_bgm()
 	if OS.get_cmdline_user_args().has("--selftest"):
 		_run_selftest()
 
@@ -98,15 +105,15 @@ func _ready() -> void:
 func _run_selftest() -> void:
 	var ok := true
 	var lines: Array[String] = []
-	var s := PortalSimScript.new(0)
+	var s := PortalSimScript.new(6)
 	s.run_script([{"dir": 1, "until": {"portal": 1}, "timeout": 4.0}])
 	var ratio_ok := absf(float(s.p.size) - 0.45) < 0.01
 	ok = ok and ratio_ok
 	lines.append("크기 전환 0.90→0.45: %s" % ("OK" if ratio_ok else "FAIL"))
 	var r := s.run_script([{"dir": 1, "smart": true, "until": {"won": true}, "timeout": 15.0}])
 	ok = ok and bool(r.won)
-	lines.append("무대 1 완주: %s (%.2f초)" % ["OK" if bool(r.won) else "FAIL", float(r.time)])
-	var s2 := PortalSimScript.new(1)
+	lines.append("클래식 1 완주: %s (%.2f초)" % ["OK" if bool(r.won) else "FAIL", float(r.time)])
+	var s2 := PortalSimScript.new(7)
 	s2.place(28.5, 7.9, 1.8)
 	s2.run_script([{"dir": 1, "until": {"portal": 1}, "timeout": 4.0}])
 	var g_ok: bool = s2.gravity == Vector2i(1, 0)
@@ -126,9 +133,44 @@ func _run_selftest() -> void:
 	var assets_ok := tex != null and tex.get_width() > 0 and hdr != null and hdr.get_width() > 0
 	ok = ok and assets_ok
 	lines.append("CC0 텍스처·HDRI: %s" % ("OK" if assets_ok else "FAIL"))
+	var keep_sim := sim
+	world.build(PortalSimScript.new(6))
 	var world_ok: bool = world != null and world.player_node != null and world.has_node("Door_A1") and world.get_child_count() >= 12
 	ok = ok and world_ok
 	lines.append("3D 무대 생성: %s" % ("OK" if world_ok else "FAIL"))
+	world.build(keep_sim)
+
+	# v0.2.0 — 벽 칸에 직접 문 세우기
+	var si := PortalSimScript.new(0)
+	var inst := DoorInstallerScript.new(si)
+	inst.begin()
+	inst.aim(0, 3, 3)
+	inst.confirm()
+	inst.aim(1, 0, 3)
+	var inst_res := inst.confirm()
+	ok = ok and bool(inst_res.get("ok", false)) and si.doors.size() == 2
+	lines.append("문 직접 설치(1-1): %s (문 %d개)" % ["OK" if bool(inst_res.get("ok", false)) else "FAIL", si.doors.size()])
+	var r_inst := si.run_script([{"dir": 1, "smart": true, "until": {"won": true}, "timeout": 12.0}])
+	ok = ok and bool(r_inst.won)
+	lines.append("직접 세운 문으로 클리어: %s (%.2f초)" % ["OK" if bool(r_inst.won) else "FAIL", float(r_inst.time)])
+	var preview_ok := false
+	if world != null:
+		world.begin_install()
+		preview_ok = world.install_cells.size() == 11 and world.aim_ring != null
+		world.end_install()
+	ok = ok and preview_ok
+	lines.append("설치 미리보기(벽 칸 11): %s" % ("OK" if preview_ok else "FAIL"))
+
+	# 관리자 대사
+	var dlg_ok := DialogueDataScript.line(3, "unlock").contains("허락") and DialogueDataScript.has_line(1, "start")
+	ok = ok and dlg_ok
+	lines.append("관리자 대사: %s" % ("OK" if dlg_ok else "FAIL"))
+
+	# 배경음
+	var bgm_ok: bool = sfx != null and sfx.bgm_stream != null and int(sfx.bgm_stream.loop_mode) == AudioStreamWAV.LOOP_FORWARD and AudioServer.get_bus_index("BGM") >= 0
+	ok = ok and bgm_ok
+	lines.append("배경음 루프·BGM 버스: %s" % ("OK" if bgm_ok else "FAIL"))
+
 	for line in lines:
 		print("[SELFTEST] ", line)
 	print("[SELFTEST] ", "ALL OK" if ok else "FAILED")
@@ -219,12 +261,14 @@ func show_menu() -> void:
 func start_level(index: int) -> void:
 	current_stage = clampi(index, 0, LevelData.count() - 1)
 	sim = PortalSimScript.new(current_stage)
+	installer = DoorInstallerScript.new(sim)
 	world.build(sim)
 	moves = 0
 	_acc = 0.0
 	_stuck_t = 0.0
 	_stuck_shown = false
 	_last_dead = 0
+	_unlock_said = false
 	cam_init = false
 	_reset_event_tracking()
 	menu.hide_all()
@@ -234,6 +278,9 @@ func start_level(index: int) -> void:
 	_camera_frame(0.0, true)
 	_set_state("playing")
 	_save_last_stage(current_stage)
+	_say("start")
+	if sim.can_install():
+		hud.toast("F — 벽 칸에 문을 그립니다", 2.4)
 
 
 func restart_level() -> void:
@@ -270,7 +317,10 @@ func _toggle_pause() -> void:
 func back_to_menu() -> void:
 	menu.hide_all()
 	hud.set_play_visible(false)
+	hud.hide_dialogue()
+	_end_install()
 	sim = PortalSimScript.new(0)
+	installer = DoorInstallerScript.new(sim)
 	world.build(sim)
 	cam_init = false
 	_camera_frame(0.0, true)
@@ -311,7 +361,9 @@ func _restore_checkpoint() -> void:
 	if sim.cp_active == null:
 		return
 	var cp: Dictionary = sim.cp_active
+	_end_install()
 	sim.restore_checkpoint(cp)
+	world.rebuild_doors()
 	moves = 0
 	_acc = 0.0
 	_stuck_t = 0.0
@@ -348,6 +400,9 @@ func advance(delta: float) -> void:
 		_after_step(minf(delta, 0.1))
 		hud.update_state(sim, moves)
 		world.update_visuals()
+		if installer != null and installer.active:
+			world.update_install(installer)
+			hud.update_install(installer.status_text(), str(installer.last.get("message", "")), bool(installer.last.get("ok", true)))
 		_camera_frame(delta)
 		if sim.won and state == "playing":
 			_on_win()
@@ -359,6 +414,9 @@ func advance(delta: float) -> void:
 
 
 func gather_input() -> Dictionary:
+	if installer != null and installer.active:
+		# 문을 그리는 동안에는 서서 조준한다 (이동 대신 커서 조작)
+		return {"left": false, "right": false, "jump": false}
 	return {
 		"left": Input.is_action_pressed("pp_left"),
 		"right": Input.is_action_pressed("pp_right"),
@@ -426,6 +484,7 @@ func _after_step(delta: float) -> void:
 func _on_win() -> void:
 	_set_state("won")
 	sfx.play("win")
+	_end_install()
 	hud.set_play_visible(false)
 	var stage_id := int(sim.level.id)
 	var rec := {"time": snappedf(float(sim.time), 0.01), "moves": moves}
@@ -440,7 +499,99 @@ func _on_win() -> void:
 	var cp_id := 0
 	if sim.cp_active is Dictionary:
 		cp_id = int(sim.cp_active.id)
-	menu.show_win(current_stage, float(sim.time), moves, sim.portals, cp_id, records.get(stage_id))
+	var admin_line := DialogueDataScript.line(stage_id, "clear")
+	menu.show_win(current_stage, float(sim.time), moves, sim.portals, cp_id, records.get(stage_id), admin_line)
+
+
+# ── 문 설치 모드 ───────────────────────────────────────────────
+func _say(event: String) -> void:
+	var text := DialogueDataScript.line(int(sim.level.id), event)
+	if text != "":
+		hud.say(DialogueDataScript.SPEAKER, text, 6.5)
+
+
+func toggle_install() -> void:
+	if state != "playing" or installer == null:
+		return
+	if installer.active:
+		_end_install()
+		return
+	if not sim.can_install():
+		hud.toast("이 시험장에서는 문을 세울 수 없습니다", 2.0)
+		return
+	installer.begin()
+	world.begin_install()
+	hud.show_install(true)
+	if installer.remaining_pairs() <= 0:
+		installer.last = {"ok": true, "code": "", "message": "남은 문 0쌍 — X 로 거둔 뒤 다시 세울 수 있습니다"}
+	hud.update_install(installer.status_text(), str(installer.last.get("message", "")), true)
+	sfx.play("ui")
+	_update_install_aim()
+
+
+func _end_install() -> void:
+	if installer != null:
+		installer.end()
+	if hud != null:
+		hud.show_install(false)
+	if world != null:
+		world.end_install()
+
+
+## 마우스가 가리키는 벽 칸으로 조준을 갱신한다.
+func _update_install_aim() -> void:
+	if installer == null or not installer.active or camera == null:
+		return
+	installer.aim_from_world(mouse_world_pos())
+	hud.update_install(installer.status_text(), str(installer.last.get("message", "")), bool(installer.last.get("ok", true)))
+
+
+## 화면 좌표 → 무대 평면(z=0) 좌표 (시뮬레이션 좌표계)
+func mouse_world_pos() -> Vector2:
+	var vp := get_viewport()
+	var depth := camera.position.z if camera != null else 10.0
+	var wp := camera.project_position(vp.get_mouse_position(), depth)
+	return Vector2(wp.x, -wp.y)
+
+
+## 지금 조준한 범위를 확정한다 (마우스 왼쪽·Enter).
+func confirm_install() -> Dictionary:
+	if installer == null or not installer.active:
+		return {"ok": false, "stage": "none"}
+	var res := installer.confirm()
+	var ok := bool(res.get("ok", false))
+	hud.update_install(installer.status_text(), str(res.get("message", "")), ok)
+	if ok and str(res.get("stage", "")) == "installed":
+		sfx.play("seal")
+		world.rebuild_doors()
+		world.update_install(installer)
+		if float(res.get("ratio", 1.0)) > 1.001 and not _unlock_said:
+			_unlock_said = true
+			_say("unlock")
+		if not installer.active:
+			# 남은 문이 없으면 설치 모드를 닫는다 (메시지는 토스트로 남긴다)
+			hud.toast("문을 모두 세웠습니다", 2.0)
+			_end_install()
+	else:
+		sfx.play("ui")
+	return res
+
+
+## 조준한 자리의 문을 회수한다 (X).
+func remove_install() -> bool:
+	if installer == null or not installer.active:
+		return false
+	var pos := mouse_world_pos()
+	if not installer.remove_near(pos):
+		pos = sim.surface_door_pos(installer.surface, installer.c0, installer.cells)
+		if not installer.remove_near(pos):
+			hud.update_install(installer.status_text(), "거둘 문이 없습니다", false)
+			return false
+	sfx.play("erase")
+	world.rebuild_doors()
+	world.update_install(installer)
+	hud.update_install(installer.status_text(), "문을 거두었습니다", true)
+	return true
 
 
 # ── 카메라 ──────────────────────────────────────────────────────────
@@ -489,6 +640,23 @@ func visible_world_rect() -> Rect2:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		handle_key_event(event)
+		return
+	if installer == null or not installer.active or state != "playing":
+		return
+	if event is InputEventMouseMotion:
+		_update_install_aim()
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			confirm_install()
+			get_viewport().set_input_as_handled()
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			if installer.pending.is_empty():
+				_end_install()
+			else:
+				installer.pending = {}
+				installer.last = {"ok": true, "code": "", "message": "첫 번째 범위를 취소했습니다"}
+				hud.update_install(installer.status_text(), "첫 번째 범위를 취소했습니다", true)
+			get_viewport().set_input_as_handled()
 
 
 func handle_key_event(event: InputEventKey) -> void:
@@ -497,6 +665,27 @@ func handle_key_event(event: InputEventKey) -> void:
 		return
 	if not event.pressed or event.echo:
 		return
+	# 문 설치 모드의 커서 조작
+	if installer != null and installer.active and state == "playing":
+		match event.keycode:
+			KEY_Q, KEY_E:
+				installer.cycle_size()
+				hud.update_install(installer.status_text(), str(installer.last.get("message", "")), bool(installer.last.get("ok", true)))
+				return
+			KEY_UP, KEY_W:
+				installer.nudge(-1)
+				hud.update_install(installer.status_text(), str(installer.last.get("message", "")), bool(installer.last.get("ok", true)))
+				return
+			KEY_DOWN, KEY_S:
+				installer.nudge(1)
+				hud.update_install(installer.status_text(), str(installer.last.get("message", "")), bool(installer.last.get("ok", true)))
+				return
+			KEY_ENTER, KEY_KP_ENTER:
+				confirm_install()
+				return
+			KEY_ESCAPE:
+				_end_install()
+				return
 	var action: String = settings.action_for_key(event.keycode)
 	match action:
 		"pause":
@@ -507,6 +696,11 @@ func handle_key_event(event: InputEventKey) -> void:
 		"hint":
 			if state == "playing":
 				hud.show_tip(str(sim.level.tip), 9.0)
+		"install":
+			toggle_install()
+		"remove":
+			if state == "playing":
+				remove_install()
 
 
 func _on_pause_key() -> void:

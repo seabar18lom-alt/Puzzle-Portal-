@@ -27,6 +27,7 @@ var crates: Array = []
 var plates: Array = []
 var gates: Array = []
 var doors: Array = []
+var installed: Array = []
 var solids_frame: Array = []
 var portals := 0
 var time := 0.0
@@ -48,6 +49,7 @@ func turn_on(li: int) -> void:
 	level = LevelDataScript.get_level(li)
 	gravity = Vector2i(0, 1)
 	p = _make_body(level.start.x, level.start.y, BASE)
+	_tag_player()
 	crates = []
 	for c in level.crates:
 		crates.append(_make_body(c.x, c.y, c.size))
@@ -57,6 +59,7 @@ func turn_on(li: int) -> void:
 			"zone": pl.zone,
 			"need": float(pl.get("need", 0.0)),
 			"max": float(pl.get("max", -1.0)),
+			"need_mass": float(pl.get("need_mass", 0.0)),
 			"pressed": false,
 		})
 	gates = []
@@ -67,7 +70,8 @@ func turn_on(li: int) -> void:
 			"latch": bool(gt.get("latch", false)),
 			"open": false,
 		})
-	doors = level.doors
+	installed = []
+	doors = level.doors.duplicate()
 	portals = 0
 	time = 0.0
 	dead = 0
@@ -83,10 +87,20 @@ func turn_on(li: int) -> void:
 func _make_body(cx: float, cy: float, size: float) -> Dictionary:
 	return {
 		"cx": cx, "cy": cy, "size": size,
+		"mass": pow(size, 3.0),
 		"vx": 0.0, "vy": 0.0,
 		"on_ground": false, "jump_held": false,
 		"no_door": "", "no_door_t": 0.0,
 	}
+
+
+## 플레이어 몸에는 표시를 달아 둔다 (문 통과 시 중력은 플레이어만 바꾼다)
+func _tag_player() -> void:
+	p["kind"] = "player"
+
+
+func is_player(body: Dictionary) -> bool:
+	return str(body.get("kind", "")) == "player"
 
 
 # ── 좌표 변환: world ↔ frame (중력이 항상 +y) ──────────────────────────────
@@ -222,10 +236,16 @@ func door_check(body: Dictionary, v_frame: Vector2) -> bool:
 func teleport(body: Dictionary, d: Dictionary) -> void:
 	var to: Dictionary = doors[int(d.to)]
 	var ratio: float = float(to.size) / float(d.size)
+	var kept_mass: float = float(body.get("mass", 0.0))
 	body.size = clampf(float(body.size) * ratio, MIN_SIZE, MAX_SIZE)
+	# 질량 보존: 부피(크기)만 바뀌고 질량은 그대로다
+	if kept_mass > 0.0:
+		body["mass"] = kept_mass
 	var n: Vector2i = to.n
-	gravity = Vector2i(-n.x, -n.y)
-	rebuild()
+	if is_player(body):
+		# 나온 문면이 바닥이 된다 — 중력은 플레이어에게만 적용된다
+		gravity = Vector2i(-n.x, -n.y)
+		rebuild()
 	body.cx = float(to.cx) + n.x * (float(body.size) * 0.5 + 0.035)
 	body.cy = float(to.cy) + n.y * (float(body.size) * 0.5 + 0.035)
 	body.vx = 0.0
@@ -238,6 +258,8 @@ func teleport(body: Dictionary, d: Dictionary) -> void:
 	last_ratio = ratio
 	flash = 1.0
 	flash_pos = Vector2(body.cx, body.cy)
+	if not is_player(body):
+		return
 	for k in 40:
 		var fr := frame_rect(body)
 		var rx := _resolve_x(fr, solids_frame)
@@ -394,6 +416,8 @@ func update_plates() -> void:
 				continue
 			if float(pl.max) >= 0.0 and float(b.size) > float(pl.max) + 1e-6:
 				continue
+			if float(pl.need_mass) > 0.0 and float(b.get("mass", 0.0)) < float(pl.need_mass) - 1e-6:
+				continue
 			if not b.on_ground:
 				continue
 			var zz := Rect2(z.position.x - 0.06, z.position.y - 0.06, z.size.x + 0.12, z.size.y + 0.12)
@@ -418,7 +442,7 @@ func step(input: Dictionary) -> void:
 	if flash > 0.0:
 		flash = maxf(0.0, flash - DT * 2.2)
 	var pr := body_rect(p)
-	if overlap(pr, level.goal):
+	if overlap(pr, level.goal) and goal_size_ok():
 		won = true
 	var w: float = level.w
 	var h: float = level.h
@@ -429,6 +453,7 @@ func step(input: Dictionary) -> void:
 func respawn() -> void:
 	dead += 1
 	p = _make_body(level.start.x, level.start.y, BASE)
+	_tag_player()
 	gravity = Vector2i(0, 1)
 	for i in crates.size():
 		var src: Dictionary = level.crates[i]
@@ -454,13 +479,23 @@ func check_checkpoints() -> Variant:
 		if cp.has("max") and float(p.size) > float(cp.max) + 1e-6:
 			continue
 		cp_index = i
-		cp_active = cp
-		return cp
+		# 직접 그린 문도 함께 저장한다 (복원해도 손으로 세운 문이 남는다)
+		var snap: Dictionary = cp.duplicate(true)
+		snap["installed"] = installed.duplicate(true)
+		cp_active = snap
+		return snap
 	return null
 
 
 func restore_checkpoint(cp: Dictionary) -> void:
+	var keep_installed: Array = installed.duplicate(true)
 	turn_on(level_index)
+	if cp.has("installed"):
+		installed = (cp.get("installed", []) as Array).duplicate(true)
+		_rebuild_doors()
+	elif not keep_installed.is_empty():
+		installed = keep_installed
+		_rebuild_doors()
 	gravity = cp.gravity
 	if cp.has("gates"):
 		for i in gates.size():
@@ -470,6 +505,7 @@ func restore_checkpoint(cp: Dictionary) -> void:
 			var s: Dictionary = cp.crates[i] if i < cp.crates.size() else cp.crates[cp.crates.size() - 1]
 			crates[i] = _make_body(s.cx, s.cy, s.size)
 	p = _make_body(cp.p.cx, cp.p.cy, cp.p.size)
+	_tag_player()
 	p.jump_held = true
 	cp_active = null
 	cp_index = -1
@@ -501,9 +537,28 @@ func zone_index() -> int:
 	return best
 
 
+## 출구가 요구하는 몸집(손잡이에 손이 닿는 크기)을 만족하는가
+func goal_size_ok() -> bool:
+	var pr := body_rect(p)
+	if not overlap(pr, level.goal):
+		return true
+	var mn := float(level.get("goal_min", 0.0))
+	var mx := float(level.get("goal_max", 0.0))
+	if mn > 0.0 and float(p.size) < mn - 1e-6:
+		return false
+	if mx > 0.0 and float(p.size) > mx + 1e-6:
+		return false
+	return true
+
+
 ## 크기가 안 맞아 막혔을 때 띄울 안내 문구 (없으면 "")
 func size_block_reason() -> String:
 	var pr := body_rect(p)
+	if overlap(pr, level.goal) and not goal_size_ok():
+		var mn2 := float(level.get("goal_min", 0.0))
+		var mx2 := float(level.get("goal_max", 0.0))
+		var want := "%.2f 이상" % mn2 if mn2 > 0.0 else "%.2f 이하" % mx2
+		return "출구 손잡이에 손이 닿지 않습니다 · 지금 %.2f · 필요 %s" % [float(p.size), want]
 	for c in level.size_checks:
 		if not overlap(pr, c.rect):
 			continue
@@ -521,6 +576,236 @@ func size_block_reason() -> String:
 		if float(p.size) > float(pl.max) + 1e-6 or float(p.size) < float(pl.need) - 1e-6:
 			return "저울은 %.2f~%.2f만 눌립니다" % [float(pl.need), float(pl.max)]
 	return ""
+
+
+# ── 벽 칸에 문 설치 (v0.2.0) ──────────────────────────────────────
+## 스테이지의 "install" 설정: cell · reach · max_pairs · sizes(칸 수) · ratios · surfaces
+## surface = {n(벽 바깥 방향), plane(벽 면의 좌표), u0·u1(벽 면을 따라가는 구간)}
+##   · n 이 ±x 이면 plane 은 x, u 는 y  /  n 이 ±y 이면 plane 은 y, u 는 x
+## 문의 중심은 벽 면(plane) 위에 놓이고, 문 폭(size)은 u 방향으로 퍼진다.
+
+func install_config() -> Dictionary:
+	var conf: Variant = level.get("install", null)
+	if conf is Dictionary:
+		return conf
+	return {}
+
+
+func can_install() -> bool:
+	return not (install_config().get("surfaces", []) as Array).is_empty()
+
+
+func cell_size() -> float:
+	return float(install_config().get("cell", 0.6))
+
+
+func surfaces() -> Array:
+	return install_config().get("surfaces", [])
+
+
+func max_pairs() -> int:
+	return int(install_config().get("max_pairs", 1))
+
+
+func allowed_cells() -> Array:
+	return install_config().get("sizes", [3])
+
+
+func allowed_ratios() -> Array:
+	return install_config().get("ratios", [1.0])
+
+
+func reach() -> float:
+	return float(install_config().get("reach", 6.5))
+
+
+func ratio_label(conf: Dictionary = {}) -> String:
+	var c := conf if not conf.is_empty() else install_config()
+	var parts: Array[String] = []
+	for r in c.get("ratios", [1.0]):
+		var v := float(r)
+		if is_equal_approx(v, 1.0):
+			parts.append("1:1")
+		else:
+			parts.append("%d:1" % int(round(v)))
+	return ", ".join(parts)
+
+
+## 벽 면의 칸 수
+func surface_cell_count(si: int) -> int:
+	var surfs := surfaces()
+	if si < 0 or si >= surfs.size():
+		return 0
+	var s: Dictionary = surfs[si]
+	var c := cell_size()
+	return int(floor((float(s.u1) - float(s.u0)) / c + 1e-6))
+
+
+## 그 칸 범위의 문 중심 (world 좌표)
+func surface_door_pos(si: int, c0: int, cells: int) -> Vector2:
+	var surfs := surfaces()
+	if si < 0 or si >= surfs.size():
+		return Vector2.ZERO
+	var s: Dictionary = surfs[si]
+	var c := cell_size()
+	var u := float(s.u0) + (float(c0) + float(cells) * 0.5) * c
+	if int(s.n.x) == 0:
+		return Vector2(u, float(s.plane))
+	return Vector2(float(s.plane), u)
+
+
+## 그 칸 범위의 문 구간 (u0 ~ u1)
+func surface_cell_span(si: int, c0: int, cells: int) -> Vector2:
+	var surfs := surfaces()
+	if si < 0 or si >= surfs.size():
+		return Vector2.ZERO
+	var s: Dictionary = surfs[si]
+	var c := cell_size()
+	var u0 := float(s.u0) + float(c0) * c
+	return Vector2(u0, u0 + float(cells) * c)
+
+
+func surface_normal(si: int) -> Vector2i:
+	var surfs := surfaces()
+	if si < 0 or si >= surfs.size():
+		return Vector2i.ZERO
+	return (surfs[si] as Dictionary).n
+
+
+## 손이 닿는가 (플레이어 중심 → 문 중심)
+func in_reach(si: int, c0: int, cells: int) -> bool:
+	var pos := surface_door_pos(si, c0, cells)
+	return Vector2(float(p.cx), float(p.cy)).distance_to(pos) <= reach() + 1e-6
+
+
+static func _vres(ok: bool, code := "", msg := "") -> Dictionary:
+	return {"ok": ok, "code": code, "message": msg}
+
+
+## 칸 범위 하나를 검사한다.
+func validate_range(si: int, c0: int, cells: int, check_reach := true) -> Dictionary:
+	if not can_install():
+		return _vres(false, "disabled", "이 시험장에서는 문을 그릴 수 없습니다")
+	if si < 0 or si >= surfaces().size():
+		return _vres(false, "no_wall", "벽이 아니라 문을 세울 수 없습니다")
+	if not allowed_cells().has(cells):
+		return _vres(false, "size", "이 크기의 문은 아직 허락되지 않았습니다")
+	if c0 < 0 or c0 + cells > surface_cell_count(si):
+		return _vres(false, "space", "그 자리에는 문이 들어가지 않습니다")
+	if check_reach and not in_reach(si, c0, cells):
+		return _vres(false, "reach", "손이 닿지 않습니다")
+	var span := surface_cell_span(si, c0, cells)
+	for spec in installed:
+		for side in ["a", "b"]:
+			var other: Dictionary = spec[side]
+			if int(other.surface) != si:
+				continue
+			var os := surface_cell_span(int(other.surface), int(other.c0), int(other.cells))
+			if span.x < os.y - 1e-6 and span.y > os.x + 1e-6:
+				return _vres(false, "overlap", "이미 문이 있는 자리입니다")
+	return _vres(true)
+
+
+## 두 칸 범위를 한 쌍으로 설치할 수 있는가 (크기 비율 · 개수 제한 포함)
+func validate_pair(a: Dictionary, b: Dictionary) -> Dictionary:
+	if not can_install():
+		return _vres(false, "disabled", "이 시험장에서는 문을 그릴 수 없습니다")
+	if installed.size() >= max_pairs():
+		return _vres(false, "limit", "문은 최대 %d쌍까지 세울 수 있습니다" % max_pairs())
+	var va := validate_range(int(a.surface), int(a.c0), int(a.cells))
+	if not bool(va.ok):
+		return va
+	var vb := validate_range(int(b.surface), int(b.c0), int(b.cells))
+	if not bool(vb.ok):
+		return vb
+	var sa := float(a.cells) * cell_size()
+	var sb := float(b.cells) * cell_size()
+	var r := maxf(sa, sb) / maxf(minf(sa, sb), 0.0001)
+	var ok_ratio := false
+	for ar in allowed_ratios():
+		if absf(r - float(ar)) < 1e-3:
+			ok_ratio = true
+	if not ok_ratio:
+		return _vres(false, "ratio", "이 비율은 아직 허락되지 않았습니다 (허락: %s)" % ratio_label())
+	if int(a.surface) == int(b.surface):
+		var s1 := surface_cell_span(int(a.surface), int(a.c0), int(a.cells))
+		var s2 := surface_cell_span(int(b.surface), int(b.c0), int(b.cells))
+		if s1.x < s2.y - 1e-6 and s1.y > s2.x + 1e-6:
+			return _vres(false, "overlap", "두 문이 같은 자리에 겹칩니다")
+	return _vres(true)
+
+
+## 검사 후 실제로 두 문을 세운다.
+func install_pair(a: Dictionary, b: Dictionary) -> Dictionary:
+	var v := validate_pair(a, b)
+	if not bool(v.ok):
+		return v
+	installed.append({
+		"a": {"surface": int(a.surface), "c0": int(a.c0), "cells": int(a.cells)},
+		"b": {"surface": int(b.surface), "c0": int(b.c0), "cells": int(b.cells)},
+	})
+	_rebuild_doors()
+	flash = 1.0
+	flash_pos = surface_door_pos(int(a.surface), int(a.c0), int(a.cells))
+	return {"ok": true, "code": "", "message": "", "index": installed.size() - 1,
+		"ratio": maxf(float(a.cells), float(b.cells)) / maxf(minf(float(a.cells), float(b.cells)), 0.0001)}
+
+
+## 설치한 문 한 쌍을 회수한다. (index = installed 순번)
+func remove_pair(index: int) -> bool:
+	if index < 0 or index >= installed.size():
+		return false
+	installed.remove_at(index)
+	_rebuild_doors()
+	return true
+
+
+## 그 지점 근처에 설치한 문이 있으면 회수한다.
+func remove_pair_near(pos: Vector2, radius := 1.4) -> int:
+	var best := -1
+	var bd := radius
+	for i in installed.size():
+		var spec: Dictionary = installed[i]
+		for side in ["a", "b"]:
+			var r: Dictionary = spec[side]
+			var d := pos.distance_to(surface_door_pos(int(r.surface), int(r.c0), int(r.cells)))
+			if d <= bd:
+				bd = d
+				best = i
+	if best >= 0:
+		installed.remove_at(best)
+		_rebuild_doors()
+	return best
+
+
+## level.doors + 직접 세운 문으로 doors 배열을 다시 만든다 (to 인덱스 유지).
+func _rebuild_doors() -> void:
+	doors = level.doors.duplicate()
+	for i in installed.size():
+		var spec: Dictionary = installed[i]
+		var a: Dictionary = spec.a
+		var b: Dictionary = spec.b
+		var pa := surface_door_pos(int(a.surface), int(a.c0), int(a.cells))
+		var pb := surface_door_pos(int(b.surface), int(b.c0), int(b.cells))
+		var ia := doors.size()
+		var ib := ia + 1
+		var pa_index := 3 + (i % 2)
+		doors.append({
+			"key": "I%dA" % (i + 1), "cx": pa.x, "cy": pa.y,
+			"size": float(a.cells) * cell_size(), "n": surface_normal(int(a.surface)),
+			"to": ib, "pair": pa_index, "in": 1, "built": true,
+		})
+		doors.append({
+			"key": "I%dB" % (i + 1), "cx": pb.x, "cy": pb.y,
+			"size": float(b.cells) * cell_size(), "n": surface_normal(int(b.surface)),
+			"to": ia, "pair": pa_index, "built": true,
+		})
+	rebuild()
+
+
+## 직접 세운 문 수 (쌍 × 2)
+func built_door_count() -> int:
+	return installed.size() * 2
 
 
 # ── 스크립트 실행 (헤드리스 검증·재현용) ───────────────────────────────
@@ -627,3 +912,28 @@ func place(cx: float, cy: float, size := 0.0, g := Vector2i(999, 999)) -> void:
 	p.no_door = ""
 	p.no_door_t = 0.0
 	rebuild()
+	# 바닥·벽에 겹처 놓이면 가장 얇은 방향으로 밀어낸다 (한 번만
+	for k in 8:
+		var fr := frame_rect(p)
+		var moved := false
+		for s in solids_frame:
+			var sr: Rect2 = s
+			if not overlap(fr, sr):
+				continue
+			var pen_l := (fr.position.x + fr.size.x) - sr.position.x
+			var pen_r := (sr.position.x + sr.size.x) - fr.position.x
+			var pen_t := (fr.position.y + fr.size.y) - sr.position.y
+			var pen_b := (sr.position.y + sr.size.y) - fr.position.y
+			var m := minf(minf(pen_l, pen_r), minf(pen_t, pen_b))
+			if is_equal_approx(m, pen_t):
+				fr.position.y = sr.position.y - fr.size.y
+			elif is_equal_approx(m, pen_b):
+				fr.position.y = sr.position.y + sr.size.y
+			elif is_equal_approx(m, pen_l):
+				fr.position.x = sr.position.x - fr.size.x
+			else:
+				fr.position.x = sr.position.x + sr.size.x
+			set_frame(p, fr)
+			moved = true
+		if not moved:
+			break
