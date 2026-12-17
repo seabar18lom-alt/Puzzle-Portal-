@@ -227,7 +227,16 @@ func _build_plates() -> void:
 		var body := _box(Vector3(r.size.x, r.size.y, 0.6), Vector3.ZERO, _mat_plate_off, node)
 		body.name = "PlateBody"
 		var lbl := Label3D.new()
-		lbl.text = ("%.2f~%.2f" % [float(pl.need), float(pl.max)]) if float(pl.max) >= 0.0 else ("≥%.1f" % float(pl.need))
+		if int(pl.get("need_bodies", 1)) > 1:
+			lbl.text = "%d개 · 무게 ≥%.1f" % [int(pl.need_bodies), float(pl.need_mass)]
+		elif float(pl.need) > 0.0 and float(pl.max) >= 0.0:
+			lbl.text = "%.2f~%.2f" % [float(pl.need), float(pl.max)]
+		elif float(pl.need) > 0.0:
+			lbl.text = "≥%.1f" % float(pl.need)
+		elif float(pl.need_mass) > 0.0:
+			lbl.text = "무게 ≥%.2f" % float(pl.need_mass)
+		else:
+			lbl.text = "발판"
 		lbl.font = UiThemeRef.font_regular()
 		lbl.font_size = 40
 		lbl.pixel_size = 0.0063

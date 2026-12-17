@@ -18,7 +18,7 @@ const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 
 signal state_changed(new_state: String)
 
-const VERSION := "0.2.0"
+const VERSION := "0.3.0"
 
 var settings_path := "user://settings.cfg"
 var records_path := "user://records.cfg"
@@ -102,10 +102,17 @@ func _ready() -> void:
 
 
 ## 빌드된 실행 파일이 스스로 확인하는 최소 동작 점검 (-- --selftest)
+func _idx(code: String) -> int:
+	for i in LevelData.count():
+		if str(LevelData.get_level(i).get("code", "")) == code:
+			return i
+	return 0
+
+
 func _run_selftest() -> void:
 	var ok := true
 	var lines: Array[String] = []
-	var s := PortalSimScript.new(6)
+	var s := PortalSimScript.new(_idx("C1"))
 	s.run_script([{"dir": 1, "until": {"portal": 1}, "timeout": 4.0}])
 	var ratio_ok := absf(float(s.p.size) - 0.45) < 0.01
 	ok = ok and ratio_ok
@@ -113,7 +120,7 @@ func _run_selftest() -> void:
 	var r := s.run_script([{"dir": 1, "smart": true, "until": {"won": true}, "timeout": 15.0}])
 	ok = ok and bool(r.won)
 	lines.append("클래식 1 완주: %s (%.2f초)" % ["OK" if bool(r.won) else "FAIL", float(r.time)])
-	var s2 := PortalSimScript.new(7)
+	var s2 := PortalSimScript.new(_idx("C2"))
 	s2.place(28.5, 7.9, 1.8)
 	s2.run_script([{"dir": 1, "until": {"portal": 1}, "timeout": 4.0}])
 	var g_ok: bool = s2.gravity == Vector2i(1, 0)
@@ -134,7 +141,7 @@ func _run_selftest() -> void:
 	ok = ok and assets_ok
 	lines.append("CC0 텍스처·HDRI: %s" % ("OK" if assets_ok else "FAIL"))
 	var keep_sim := sim
-	world.build(PortalSimScript.new(6))
+	world.build(PortalSimScript.new(_idx("C1")))
 	var world_ok: bool = world != null and world.player_node != null and world.has_node("Door_A1") and world.get_child_count() >= 12
 	ok = ok and world_ok
 	lines.append("3D 무대 생성: %s" % ("OK" if world_ok else "FAIL"))
@@ -170,6 +177,38 @@ func _run_selftest() -> void:
 	var bgm_ok: bool = sfx != null and sfx.bgm_stream != null and int(sfx.bgm_stream.loop_mode) == AudioStreamWAV.LOOP_FORWARD and AudioServer.get_bus_index("BGM") >= 0
 	ok = ok and bgm_ok
 	lines.append("배경음 루프·BGM 버스: %s" % ("OK" if bgm_ok else "FAIL"))
+
+	# v0.3.0 — 2막: 비율 선택·공기 저항·천장 문·다중 발판
+	var s7 := PortalSimScript.new(_idx("2-1"))
+	var ratio_label_ok: bool = s7.ratio_label() == "1:1, 3:4, 2:3, 1:2, 1:3"
+	ok = ok and ratio_label_ok
+	lines.append("2막 비율 선택(%s): %s" % [s7.ratio_label(), "OK" if ratio_label_ok else "FAIL"])
+	s7.place(4.9, 5.55)
+	var pair7 := s7.install_pair({"surface": 0, "c0": 0, "cells": 6}, {"surface": 1, "c0": 0, "cells": 4})
+	s7.place(1.4, 5.55)
+	s7.run_script([{"dir": 1, "until": {"portal": 1}, "timeout": 4.0}])
+	var act2_ok: bool = bool(pair7.get("ok", false)) and absf(float(s7.p.size) - 0.6) < 0.01
+	ok = ok and act2_ok
+	lines.append("2-1 비율 2:3 통과(0.90→0.60): %s" % ("OK" if act2_ok else "FAIL"))
+	var s_ceil := PortalSimScript.new(_idx("2-6"))
+	s_ceil.install_pair({"surface": 0, "c0": 7, "cells": 3}, {"surface": 1, "c0": 2, "cells": 3})
+	s_ceil.run_script([{"dir": -1, "until": {"portal": 1}, "timeout": 4.0}])
+	var ceil_ok: bool = s_ceil.gravity == Vector2i(0, -1)
+	ok = ok and ceil_ok
+	lines.append("2-6 천장 문(중력 ↑): %s" % ("OK" if ceil_ok else "FAIL"))
+	var s_air := PortalSimScript.new(_idx("2-7"))
+	s_air.place(6.6, 0.65, 2.7)
+	s_air.run_script([{"dir": 1, "until": {"grounded": true}, "timeout": 6.0}])
+	var air_ok: bool = float(s_air.time) > 1.5 and float(s_air.p.cy) > 11.0
+	ok = ok and air_ok
+	lines.append("2-7 공기 저항 낙하(%.2f초·착지): %s" % [float(s_air.time), "OK" if air_ok else "FAIL"])
+	var s_wide := PortalSimScript.new(_idx("2-5"))
+	s_wide.place(9.5, 5.25, 2.7)
+	s_wide.step({})
+	s_wide.step({})
+	var wide_ok: bool = bool(s_wide.plates[0].pressed) and bool(s_wide.plates[1].pressed) and bool(s_wide.gates[0].open)
+	ok = ok and wide_ok
+	lines.append("2-5 두 발판 동시 판정: %s" % ("OK" if wide_ok else "FAIL"))
 
 	for line in lines:
 		print("[SELFTEST] ", line)
@@ -566,13 +605,17 @@ func confirm_install() -> Dictionary:
 		sfx.play("seal")
 		world.rebuild_doors()
 		world.update_install(installer)
-		if float(res.get("ratio", 1.0)) > 1.001 and not _unlock_said:
+		var ratio_used := absf(float(res.get("ratio", 1.0)) - 1.0) > 0.001
+		var ratio_stage := sim.allowed_ratios().size() > 1
+		if not _unlock_said and (ratio_used or not ratio_stage):
 			_unlock_said = true
 			_say("unlock")
 		if not installer.active:
 			# 남은 문이 없으면 설치 모드를 닫는다 (메시지는 토스트로 남긴다)
 			hud.toast("문을 모두 세웠습니다", 2.0)
 			_end_install()
+		else:
+			hud.toast("문을 세웠습니다 · F 로 설치 모드를 닫으면 움직입니다", 2.6)
 	else:
 		sfx.play("ui")
 	return res

@@ -266,7 +266,7 @@ func _build_install_bar() -> void:
 	install_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	install_panel.offset_left = 16
 	install_panel.offset_right = 470
-	install_panel.offset_top = -118
+	install_panel.offset_top = -150
 	install_panel.offset_bottom = -16
 	install_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var sb := UiThemeRef.stylebox(Color(0.05, 0.10, 0.15, 0.94), Color(0.28, 0.72, 0.82, 0.55), 10)
@@ -287,6 +287,7 @@ func _build_install_bar() -> void:
 
 	install_status = Label.new()
 	install_status.text = ""
+	install_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	install_status.add_theme_font_size_override("font_size", 13)
 	install_status.add_theme_color_override("font_color", Color("#bfe6ff"))
 	vb.add_child(install_status)

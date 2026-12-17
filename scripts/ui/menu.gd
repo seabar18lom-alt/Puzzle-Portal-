@@ -182,19 +182,38 @@ func show_main(p_records: Dictionary, p_has_continue: bool, p_continue_stage: in
 	var b_quit := _button("quit", "종료")
 	b_quit.pressed.connect(func(): quit_requested.emit())
 	_spacer(8)
-	var lines: Array[String] = []
+	_text(_records_summary(), 14, UiThemeRef.DIM)
+	var ver := str(ProjectSettings.get_setting("application/config/version", "0.3.0"))
+	_text("v%s · Godot %s · CC0 에셋" % [ver, Engine.get_version_info().string.split(".")[0] + "." + Engine.get_version_info().string.split(".")[1]], 13, Color(0.45, 0.55, 0.7))
+
+
+## 막별 클리어 현황을 한 줄로
+func _records_summary() -> String:
+	var order: Array[String] = []
+	var total := {}
+	var cleared := {}
 	for i in LevelData.count():
 		var lvl: Dictionary = LevelData.get_level(i)
-		lines.append("무대 %d · %s" % [int(lvl.id), _best_text(int(lvl.id))])
-	_text("   |   ".join(lines), 14, UiThemeRef.DIM)
-	_text("v%s · Godot %s · CC0 에셋" % ["0.1.0", Engine.get_version_info().string.split(".")[0] + "." + Engine.get_version_info().string.split(".")[1]], 13, Color(0.45, 0.55, 0.7))
+		var act := str(lvl.get("act", ""))
+		if not total.has(act):
+			total[act] = 0
+			cleared[act] = 0
+			order.append(act)
+		total[act] = int(total[act]) + 1
+		if records.has(int(lvl.id)):
+			cleared[act] = int(cleared[act]) + 1
+	var parts: Array[String] = []
+	for act in order:
+		var short := act.split(" · ")[0]
+		parts.append("%s %d/%d" % [short, int(cleared[act]), int(total[act])])
+	return "   |   ".join(parts)
 
 
 # ── 스테이지 선택 ────────────────────────────────────────────────────
 func show_stage_select() -> void:
 	_begin("stages", 820)
 	_title("스테이지 선택", 38)
-	_text("1막은 벽 칸에 직접 문을 그려 풀니다. 클래식은 v0.1.0의 연습 무대입니다.", 15, UiThemeRef.DIM)
+	_text("1막은 손동작과 첫 비율, 2막은 비율 선택·무게·면적·천장·낙하입니다. 클래식은 v0.1.0의 연습 무대입니다.", 15, UiThemeRef.DIM)
 	_spacer(6)
 	var last_act := ""
 	var grid: GridContainer = null

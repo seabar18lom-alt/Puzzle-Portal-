@@ -195,9 +195,12 @@ func status_text() -> String:
 	if not usable():
 		return "이 시험장에서는 문을 세울 수 없습니다"
 	var parts: Array[String] = []
-	parts.append("크기 %.1f (%d칸)" % [float(cells) * sim.cell_size(), cells])
+	parts.append("선택 크기 %.1f (%d칸)" % [float(cells) * sim.cell_size(), cells])
 	parts.append("허락 비율 " + sim.ratio_label())
 	parts.append("남은 문 %d쌍" % remaining_pairs())
 	if not pending.is_empty():
+		var m := sim.mult_for(int(pending.cells), cells)
+		parts.append("예상 배율 %s (%.2f → %.2f)" % [sim.mult_label(m),
+			float(pending.cells) * sim.cell_size(), float(cells) * sim.cell_size()])
 		parts.append("두 번째 문 위치를 고르세요")
 	return " · ".join(parts)

@@ -18,6 +18,9 @@ const DT := 1.0 / 120.0
 const MAXFALL := 20.0
 const MIN_SIZE := 0.18
 const MAX_SIZE := 6.0
+## 공기 저항 계수 (v0.3.0) — 레벨의 air 값이 0이면 예전과 똑같이 자유낙하한다.
+## 종단 속도 ≈ sqrt(GRAV / (air · size²)) 이므로 몸이 클수록 천천히, 작을수록 빠르게 떨어진다.
+const AIR_DEFAULT := 0.0
 
 var level: Dictionary = {}
 var level_index := 0
@@ -60,14 +63,25 @@ func turn_on(li: int) -> void:
 			"need": float(pl.get("need", 0.0)),
 			"max": float(pl.get("max", -1.0)),
 			"need_mass": float(pl.get("need_mass", 0.0)),
+			"need_bodies": int(pl.get("need_bodies", 1)),
+			"sum": bool(pl.get("sum", false)),
+			"depth": float(pl.get("depth", 0.0)),
+			"group": str(pl.get("group", "")),
 			"pressed": false,
+			"bodies": 0,
+			"mass": 0.0,
 		})
 	gates = []
 	for gt in level.gates:
 		gates.append({
 			"rect": gt.rect,
 			"plate": int(gt.get("plate", -1)),
+			"group": str(gt.get("group", "")),
+			"mode": str(gt.get("mode", "all")),
 			"latch": bool(gt.get("latch", false)),
+			"cycle": float(gt.get("cycle", 0.0)),
+			"duty": float(gt.get("duty", 0.5)),
+			"phase": float(gt.get("phase", 0.0)),
 			"open": false,
 		})
 	installed = []
@@ -108,7 +122,8 @@ static func rot_v(v: Vector2, g: Vector2i) -> Vector2:
 	if g == Vector2i(0, 1):
 		return Vector2(v.x, v.y)
 	if g == Vector2i(0, -1):
-		return Vector2(-v.x, -v.y)
+		# 천장이 바닥이 되는 경우(v0.3.0) — 수직 반전하면 좌우 조작이 화면과 같아진다
+		return Vector2(v.x, -v.y)
 	if g == Vector2i(1, 0):
 		return Vector2(-v.y, v.x)
 	return Vector2(v.y, -v.x)
@@ -118,7 +133,7 @@ static func unrot_v(v: Vector2, g: Vector2i) -> Vector2:
 	if g == Vector2i(0, 1):
 		return Vector2(v.x, v.y)
 	if g == Vector2i(0, -1):
-		return Vector2(-v.x, -v.y)
+		return Vector2(v.x, -v.y)
 	if g == Vector2i(1, 0):
 		return Vector2(v.y, -v.x)
 	return Vector2(-v.y, v.x)
@@ -254,6 +269,23 @@ func teleport(body: Dictionary, d: Dictionary) -> void:
 	body.jump_held = true
 	body.no_door = to.key
 	body.no_door_t = 0.55
+	if not is_player(body):
+		# 같은 출구로 여러 몸(상자)이 나오면 서로 겹치지 않게 문 바깥으로 쌓아 올린다
+		for k in 24:
+			var bfr := frame_rect(body)
+			var lifted := false
+			for o in crates:
+				if is_same(o, body):
+					continue
+				var ofr := frame_rect(o)
+				if not overlap(bfr, ofr):
+					continue
+				bfr.position.y = ofr.position.y - bfr.size.y - 0.002
+				set_frame(body, bfr)
+				lifted = true
+				break
+			if not lifted:
+				break
 	portals += 1
 	last_ratio = ratio
 	flash = 1.0
@@ -359,6 +391,12 @@ func step_player(dt: float, input: Dictionary) -> bool:
 		return true
 
 	pnode.vy = float(pnode.vy) + GRAV * dt
+	var air := air_coef()
+	if air > 0.0:
+		# 공기 저항: 면적(크기²)에 비례하는 항력 — 클수록 천천히, 작을수록 빨리 떨어진다
+		var s2: float = float(pnode.size) * float(pnode.size)
+		var v: float = float(pnode.vy)
+		pnode.vy = v - air * s2 * v * absf(v) * dt
 	if float(pnode.vy) > MAXFALL:
 		pnode.vy = MAXFALL
 	var vy_before: float = pnode.vy
@@ -405,28 +443,69 @@ func step_crate(ci: int, dt: float) -> void:
 	door_check(c, Vector2(0.0, vy_before))
 
 
+func air_coef() -> float:
+	return float(level.get("air", AIR_DEFAULT))
+
+
+## 발판 하나를 판정한다 — 여러 몸이 동시에 덮으면 질량을 합산한다(v0.3.0 다중 판정).
+func _plate_scan(pl: Dictionary) -> Dictionary:
+	var z := rect_to_frame(pl.zone, gravity)
+	var depth := float(pl.depth)
+	var zz := Rect2(z.position.x - 0.06, z.position.y - depth - 0.06,
+		z.size.x + 0.12, z.size.y + depth + 0.12)
+	var count := 0
+	var total := 0.0
+	var sum_mode := bool(pl.sum)
+	var bodies: Array = [p]
+	bodies.append_array(crates)
+	for b in bodies:
+		if float(b.size) < float(pl.need) - 1e-6:
+			continue
+		if float(pl.max) >= 0.0 and float(b.size) > float(pl.max) + 1e-6:
+			continue
+		if not sum_mode and float(pl.need_mass) > 0.0 and float(b.get("mass", 0.0)) < float(pl.need_mass) - 1e-6:
+			continue
+		if not b.on_ground:
+			continue
+		if overlap(frame_rect(b), zz):
+			count += 1
+			total += float(b.get("mass", 0.0))
+	return {"bodies": count, "mass": total}
+
+
 func update_plates() -> void:
 	for pl in plates:
-		var z := rect_to_frame(pl.zone, gravity)
-		var pressed := false
-		var bodies: Array = [p]
-		bodies.append_array(crates)
-		for b in bodies:
-			if float(b.size) < float(pl.need) - 1e-6:
-				continue
-			if float(pl.max) >= 0.0 and float(b.size) > float(pl.max) + 1e-6:
-				continue
-			if float(pl.need_mass) > 0.0 and float(b.get("mass", 0.0)) < float(pl.need_mass) - 1e-6:
-				continue
-			if not b.on_ground:
-				continue
-			var zz := Rect2(z.position.x - 0.06, z.position.y - 0.06, z.size.x + 0.12, z.size.y + 0.12)
-			if overlap(frame_rect(b), zz):
-				pressed = true
-				break
-		pl.pressed = pressed
+		var scan := _plate_scan(pl)
+		pl.bodies = int(scan.bodies)
+		pl.mass = float(scan.mass)
+		var need_n := maxi(1, int(pl.need_bodies))
+		var ok_mass := true
+		if bool(pl.sum):
+			ok_mass = float(scan.mass) >= float(pl.need_mass) - 1e-6
+		pl.pressed = int(scan.bodies) >= need_n and ok_mass
 	for gt in gates:
-		var on: bool = plates[int(gt.plate)].pressed if int(gt.plate) >= 0 else true
+		var on := true
+		var grp := str(gt.get("group", ""))
+		if grp != "":
+			var found := false
+			var all_on := true
+			var any_on := false
+			for pl in plates:
+				if str(pl.group) != grp:
+					continue
+				found = true
+				if bool(pl.pressed):
+					any_on = true
+				else:
+					all_on = false
+			on = (any_on if str(gt.mode) == "any" else all_on) and found
+		elif int(gt.plate) >= 0:
+			on = bool(plates[int(gt.plate)].pressed)
+		if float(gt.get("cycle", 0.0)) > 0.0:
+			# 시간에 따라 열리고 닫히는 게이트 (타이밍 문)
+			var per := float(gt.cycle)
+			var span := per * clampf(float(gt.get("duty", 0.5)), 0.05, 0.95)
+			on = fposmod(time + float(gt.get("phase", 0.0)), per) < span
 		gt.open = bool(gt.open or on) if gt.latch else on
 
 
@@ -558,6 +637,11 @@ func size_block_reason() -> String:
 		var mn2 := float(level.get("goal_min", 0.0))
 		var mx2 := float(level.get("goal_max", 0.0))
 		var want := "%.2f 이상" % mn2 if mn2 > 0.0 else "%.2f 이하" % mx2
+		if mn2 > 0.0 and mx2 > 0.0:
+			want = "%.2f~%.2f" % [mn2, mx2]
+		var hint := str(level.get("goal_hint", ""))
+		if hint != "":
+			want += " (" + hint + ")"
 		return "출구 손잡이에 손이 닿지 않습니다 · 지금 %.2f · 필요 %s" % [float(p.size), want]
 	for c in level.size_checks:
 		if not overlap(pr, c.rect):
@@ -621,14 +705,27 @@ func reach() -> float:
 
 func ratio_label(conf: Dictionary = {}) -> String:
 	var c := conf if not conf.is_empty() else install_config()
+	var names: Array = c.get("ratio_names", [])
+	var ratios: Array = c.get("ratios", [1.0])
 	var parts: Array[String] = []
-	for r in c.get("ratios", [1.0]):
-		var v := float(r)
-		if is_equal_approx(v, 1.0):
+	for i in ratios.size():
+		var v := float(ratios[i])
+		if i < names.size():
+			parts.append(str(names[i]))
+		elif is_equal_approx(v, 1.0):
 			parts.append("1:1")
 		else:
 			parts.append("%d:1" % int(round(v)))
 	return ", ".join(parts)
+
+
+## 문 A(칸)로 들어가 문 B(칸)로 나올 때의 몸 크기 배율
+func mult_for(from_cells: int, to_cells: int) -> float:
+	return float(to_cells) / maxf(float(from_cells), 0.0001)
+
+
+func mult_label(m: float) -> String:
+	return "×%.2f" % m
 
 
 ## 벽 면의 칸 수
@@ -869,6 +966,20 @@ func _cond(c: Dictionary) -> bool:
 					return false
 			"size_min":
 				if not (float(p.size) >= float(v)):
+					return false
+			"time":
+				if not (time >= float(v)):
+					return false
+			"dead":
+				if not (dead >= int(v)):
+					return false
+			"plate_bodies":
+				var pb: Dictionary = v
+				if not (int(plates[int(pb.i)].bodies) >= int(pb.ge)):
+					return false
+			"plate_mass":
+				var pm: Dictionary = v
+				if not (float(plates[int(pm.i)].mass) >= float(pm.ge)):
 					return false
 			"wx":
 				if not (float(p.cx) >= float(v)):

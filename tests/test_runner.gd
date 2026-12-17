@@ -1,5 +1,5 @@
 extends SceneTree
-## 포탈 크기 퍼즐 — 헤드리스 자동 검증 (v0.2.0)
+## 포탈 크기 퍼즐 — 헤드리스 자동 검증 (v0.3.0)
 ## 실행: godot --headless --path . -s res://tests/test_runner.gd
 ## 통과/실패를 출력하고, 실패가 있으면 종료 코드 1.
 
@@ -24,7 +24,7 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	await process_frame
-	print("=== 포탈 크기 퍼즐 v0.2.0 — 헤드리스 검증 ===")
+	print("=== 포탈 크기 퍼즐 v0.3.0 — 헤드리스 검증 ===")
 	_test_level_data()
 	_test_portal_gimmick()
 	_test_gravity_and_floor()
@@ -38,6 +38,14 @@ func _run_all() -> void:
 	_test_installer_flow()
 	_test_act1_stages()
 	_test_act1_search()
+	_test_act2_data()
+	_test_ratio_model()
+	_test_act2_stages()
+	_test_air_drag()
+	_test_ceiling_walk()
+	_test_timing_gate()
+	_test_multi_plates()
+	_test_sum_plate()
 	_test_goal_size_limit()
 	_test_dialogue()
 	_test_bgm()
@@ -45,6 +53,7 @@ func _run_all() -> void:
 	_test_play_through_game()
 	_test_install_through_game()
 	_test_hud()
+	_test_act2_through_game()
 	_test_world_preview()
 	_test_world_and_fonts()
 	_test_audio_and_camera()
@@ -83,6 +92,7 @@ func _report() -> void:
 	print("[예외 케이스]")
 	for n in _exception:
 		print("  · ", n)
+	quit(1 if failed > 0 else 0)
 
 
 func _new_game(settings_path: String, records_path := "user://t_records.cfg", keep_settings := false) -> Node:
@@ -130,12 +140,12 @@ func _door_nodes(world: Node) -> int:
 
 # ── 스테이지 데이터 ──────────────────────────────────────────────────
 func _test_level_data() -> void:
-	section("스테이지 데이터 (1막 6 + 클래식 3)")
-	check(LevelDataScript.count() == 9, "무대 9개 로드", str(LevelDataScript.count()))
+	section("스테이지 데이터 (1막 6 + 2막 8 + 클래식 3)")
+	check(LevelDataScript.count() == 17, "무대 17개 로드", str(LevelDataScript.count()))
 	var codes: Array[String] = []
 	for i in LevelDataScript.count():
 		codes.append(str(LevelDataScript.get_level(i).get("code", "")))
-	check(codes == ["1-1", "1-2", "1-3", "1-4", "1-5", "1-6", "C1", "C2", "C3"], "1막 6개 → 클래식 3개 순서", str(codes))
+	check(codes == ["1-1", "1-2", "1-3", "1-4", "1-5", "1-6", "2-1", "2-2", "2-3", "2-4", "2-5", "2-6", "2-7", "2-8", "C1", "C2", "C3"], "1막 → 2막 → 클래식 순서", str(codes))
 	var l1: Dictionary = LevelDataScript.get_level(0)
 	check(str(l1.name) == "첫 네모" and int(l1.id) == 1, "S1 = 첫 네모")
 	check(l1.has("install") and (l1.install.surfaces as Array).size() == 2, "S1 설치 벽면 2개")
@@ -153,12 +163,12 @@ func _test_level_data() -> void:
 	check((l6.zones as Array).size() == 3, "S6 3구역")
 	var l4: Dictionary = LevelDataScript.get_level(3)
 	check(float(l4.get("goal_min", 0.0)) >= 1.5, "S4 출구 최소 몸집 1.5")
-	var c1: Dictionary = LevelDataScript.get_level(6)
+	var c1: Dictionary = LevelDataScript.get_level(_idx_of_code("C1"))
 	check(str(c1.name) == "축소" and (c1.doors as Array).size() == 2, "클래식 1 = 축소(문 2)")
 	check(not c1.has("install"), "클래식에는 직접 설치 없음")
-	var c2: Dictionary = LevelDataScript.get_level(7)
+	var c2: Dictionary = LevelDataScript.get_level(_idx_of_code("C2"))
 	check((c2.zones as Array).size() == 3 and (c2.checkpoints as Array).size() == 2, "클래식 2 = 3구역·체크포인트 2")
-	var c3: Dictionary = LevelDataScript.get_level(8)
+	var c3: Dictionary = LevelDataScript.get_level(_idx_of_code("C3"))
 	check(is_equal_approx(float(c3.w), 30.0) and is_equal_approx(float(c3.h), 11.6), "클래식 3 크기 30×11.6")
 
 
@@ -611,6 +621,303 @@ func _search_solution(index: int, place_at: Vector2, walk_right_first: bool) -> 
 
 
 # ── 예외: 출구 몸집 제한 ────────────────────────────────────────────
+# ── 2막 데이터 ──────────────────────────────────────────────
+func _test_act2_data() -> void:
+	section("2막 데이터 · 비율 표·새 기믹 설정")
+	for c in ["2-1", "2-2", "2-3", "2-4", "2-5", "2-6", "2-7", "2-8"]:
+		var l := LevelDataScript.get_level(_idx_of_code(c))
+		check(str(l.act).begins_with("2막"), "%s 는 2막" % c, str(l.act))
+	var l1 := LevelDataScript.get_level(_idx_of_code("2-1"))
+	check((l1.install.sizes as Array) == [2, 3, 4, 6], "2-1 문 크기 2·3·4·6칸")
+	check((l1.install.ratios as Array).size() == 5 and (l1.install.ratio_names as Array).size() == 5, "2-1 허락 비율 5종 + 표기")
+	check(int(l1.install.max_pairs) == 2, "2-1 문 2쌍")
+	var l2 := LevelDataScript.get_level(_idx_of_code("2-2"))
+	check(absf(float(l2.goal_min) - 0.62) < 1e-6 and absf(float(l2.goal_max) - 0.70) < 1e-6, "2-2 골인 손잡이 0.62~0.70")
+	var l3 := LevelDataScript.get_level(_idx_of_code("2-3"))
+	check(absf(float(l3.goal_min) - 0.66) < 1e-6, "2-3 손잡이 하한 0.66")
+	var l4 := LevelDataScript.get_level(_idx_of_code("2-4"))
+	check(int(l4.plates[1].need_bodies) == 3 and float(l4.plates[1].need_mass) >= 2.0, "2-4 저울 = 상자 3개·무게 2.0")
+	check(bool(l4.plates[1].get("sum", false)) and float(l4.plates[1].depth) > 1.0, "2-4 저울 = 질량 합산·높이 판정")
+	check((l4.doors as Array).size() == 2, "2-4 축소 장치 문 2개(레벨 고정)")
+	var l5 := LevelDataScript.get_level(_idx_of_code("2-5"))
+	check(str(l5.plates[0].group) == "wide" and str(l5.plates[1].group) == "wide", "2-5 두 발판 = 같은 그룹")
+	check(str(l5.gates[0].mode) == "all", "2-5 게이트 = 둘 다 눌려야")
+	var l6 := LevelDataScript.get_level(_idx_of_code("2-6"))
+	check((l6.install.surfaces as Array).size() == 3, "2-6 벽·천장·바닥 설치면")
+	check((l6.install.surfaces[1].n as Vector2i) == Vector2i(0, 1), "2-6 천장 면 n=(0,1)")
+	check(int(l6.install.max_pairs) == 1, "2-6 문 1쌍 (회수·재설치)")
+	var l7 := LevelDataScript.get_level(_idx_of_code("2-7"))
+	check(float(l7.get("air", 0.0)) > 0.0, "2-7 공기 저항 켜짐")
+	check((l7.checkpoints as Array).size() == 1, "2-7 체크포인트 1개")
+	check(float(l7.gates[0].get("cycle", 0.0)) > 0.0, "2-7 타이밍 게이트 정의")
+	var l8 := LevelDataScript.get_level(_idx_of_code("2-8"))
+	check(int(l8.install.max_pairs) == 2 and (l8.checkpoints as Array).size() == 1, "2-8 문 2쌍·체크포인트")
+	_normal.append("2막 8스테이지 데이터: 비율 표·질량 합산·그룹 발판·천장 면·공기 저항·타이밍 게이트 설정 확인")
+
+
+# ── 비율 선택 모델 ──────────────────────────────────────────────
+func _test_ratio_model() -> void:
+	section("비율 선택 · 표기·검사·예상 배율")
+	var s := Sim.new(_idx_of_code("2-1"))
+	check(s.ratio_label() == "1:1, 3:4, 2:3, 1:2, 1:3", "2-1 비율 표기", s.ratio_label())
+	check(is_equal_approx(s.mult_for(6, 4), 2.0 / 3.0), "6칸 → 4칸 = ×0.67")
+	check(is_equal_approx(s.mult_for(3, 4), 4.0 / 3.0), "3칸 → 4칸 = ×1.33")
+	var ok_pair := s.validate_pair({"surface": 0, "c0": 0, "cells": 6}, {"surface": 1, "c0": 0, "cells": 4})
+	check(bool(ok_pair.ok), "2:3 (6↔4칸) 쌍 허락", str(ok_pair.message))
+	var s34 := Sim.new(_idx_of_code("2-3"))
+	s34.place(4.9, 5.55)
+	var ok34 := s34.validate_pair({"surface": 0, "c0": 5, "cells": 4}, {"surface": 1, "c0": 0, "cells": 3})
+	check(bool(ok34.ok), "3:4 (4↔3칸) 쌍 허락", str(ok34.message))
+	_normal.append("비율 표: 1:1 · 3:4 · 2:3 · 1:2 · 1:3 이 표기되고 6↔4· 4↔3 조합이 허락됨")
+
+	var s3 := Sim.new(_idx_of_code("2-3"))
+	s3.place(3.0, 5.55)
+	var bad := s3.validate_pair({"surface": 0, "c0": 7, "cells": 2}, {"surface": 0, "c0": 3, "cells": 6})
+	check(not bool(bad.ok) and str(bad.code) == "ratio", "2-3 에서 1:3 은 허락되지 않음", str(bad.code))
+	_exception.append("2-3: 허락되지 않은 1:3 비율은 '이 비율은 아직 허락되지 않았습니다'로 거부")
+
+	var inst := Installer.new(s3)
+	inst.begin()
+	inst.aim(0, 5, 4)
+	inst.confirm()
+	inst.aim(1, 0, 3)
+	var txt := inst.status_text()
+	check(txt.contains("예상 배율 ×0.75"), "안내판에 예상 배율 ×0.75", txt)
+	check(txt.contains("3:4"), "안내판에 허락 비율 표기", txt)
+	check(txt.contains("선택 크기"), "안내판에 선택한 문 크기", txt)
+	_normal.append("설치 안내판: '선택 크기 · 허락 비율 · 남은 문 · 예상 배율 ×0.75' 표시")
+	inst.aim(1, 0, 6)
+	check(not bool(inst.last.ok), "2-3 에서 6칸 문은 크기에서 거부", str(inst.last.code))
+
+
+# ── 2막 8스테이지 완주 ───────────────────────────────────────────
+func _test_act2_stages() -> void:
+	section("2막 S7~S14 · 문을 세우고 완주")
+
+	# 2-1
+	var s1 := Sim.new(_idx_of_code("2-1"))
+	s1.place(4.9, 5.55)
+	s1.install_pair({"surface": 0, "c0": 0, "cells": 6}, {"surface": 1, "c0": 0, "cells": 4})
+	s1.place(1.4, 5.55)
+	s1.run_script([{"dir": 1, "smart": false, "until": {"portal": 1}, "timeout": 6.0}])
+	check(is_equal_approx(float(s1.p.size), 0.6), "2-1 6→4칸 문으로 0.90 → 0.60", str(s1.p.size))
+	s1.run_script([{"dir": 1, "smart": false, "until": {"wx": 9.6}, "timeout": 6.0}])
+	check(float(s1.p.cx) > 8.6, "2-1 0.65 틈을 지나 2구역", str(s1.p.cx))
+	var r1b := s1.install_pair({"surface": 2, "c0": 2, "cells": 4}, {"surface": 3, "c0": 1, "cells": 3})
+	check(bool(r1b.ok), "2-1 두 번째 쌍(3:4) 설치")
+	s1.run_script([{"dir": 1, "smart": false, "until": {"portal": 2}, "timeout": 6.0}])
+	check(is_equal_approx(float(s1.p.size), 0.45), "2-1 4→3칸 문으로 0.60 → 0.45", str(s1.p.size))
+	var r1 := s1.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 8.0}])
+	check(bool(r1.won), "2-1 세 가지 비율 클리어", str(r1))
+	_normal.append("2-1 세 가지 비율: 2:3(0.60) → 3:4(0.45) 두 번의 비율 선택으로 좁은 틈 두 개 통과 (%.2f초)" % float(r1.time))
+
+	# 2-2
+	var s2 := Sim.new(_idx_of_code("2-2"))
+	s2.place(2.6, 5.55)
+	s2.install_pair({"surface": 0, "c0": 5, "cells": 4}, {"surface": 1, "c0": 0, "cells": 2})
+	s2.place(1.4, 5.55)
+	s2.run_script([{"dir": 1, "smart": false, "until": {"portal": 1}, "timeout": 6.0}])
+	check(is_equal_approx(float(s2.p.size), 0.45), "2-2 먼저 ×0.50 → 0.45", str(s2.p.size))
+	s2.run_script([{"dir": 1, "smart": false, "until": {"wx": 8.9}, "timeout": 6.0}])
+	s2.install_pair({"surface": 2, "c0": 7, "cells": 2}, {"surface": 3, "c0": 0, "cells": 3})
+	s2.run_script([{"dir": 1, "smart": false, "until": {"portal": 2}, "timeout": 6.0}])
+	check(is_equal_approx(float(s2.p.size), 0.675), "2-2 그다음 ×1.50 → 0.675", str(s2.p.size))
+	var r2 := s2.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 8.0}])
+	check(bool(r2.won), "2-2 정답 크기 클리어", str(r2))
+	_normal.append("2-2 정답 크기: 0.60 틈이 순서를 강제(×0.50 → ×1.50) → 0.675 만 0.70 틈·손잡이 통과")
+
+	# 2-3
+	var s3 := Sim.new(_idx_of_code("2-3"))
+	s3.place(3.0, 5.55)
+	s3.install_pair({"surface": 0, "c0": 5, "cells": 4}, {"surface": 1, "c0": 0, "cells": 3})
+	s3.place(1.4, 5.55)
+	s3.run_script([{"dir": 1, "smart": false, "until": {"portal": 1}, "timeout": 6.0}])
+	check(is_equal_approx(float(s3.p.size), 0.675), "2-3 3:4 로 0.675", str(s3.p.size))
+	var r3 := s3.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 8.0}])
+	check(bool(r3.won), "2-3 손이 닿는 높이 클리어", str(r3))
+	_normal.append("2-3 손이 닿는 높이: 0.675 가 문 폭(0.70)과 손잡이(0.66)를 동시에 통과")
+
+	# 2-4
+	var s4 := Sim.new(_idx_of_code("2-4"))
+	s4.run_script([{"dir": 1, "smart": false, "until": {"wx": 3.2}, "timeout": 6.0}])
+	check(s4.plates[0].pressed and s4.gates[0].open, "2-4 발판을 밟으면 상자 받침이 열림")
+	var r4 := s4.run_script([{"dir": 1, "smart": false, "until": {"gate": 1}, "timeout": 8.0}])
+	check(bool(r4.get("won", false)) == false and s4.gates[1].open, "2-4 세 상자가 저울을 눌러 문이 열림")
+	check(int(s4.plates[1].bodies) == 3 and float(s4.plates[1].mass) > 2.0, "2-4 저울에 3개·무게 2.19", "%d · %.2f" % [int(s4.plates[1].bodies), float(s4.plates[1].mass)])
+	var r4b := s4.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 8.0}])
+	check(bool(r4b.won), "2-4 무거운 상자들 클리어", str(r4b))
+	_normal.append("2-4 무거운 상자들: 상자 3개가 축소 문을 지나 0.45·질량 0.729 로 저울에 쌓여 무게 2.19 충족")
+
+	# 2-5
+	var s5 := Sim.new(_idx_of_code("2-5"))
+	s5.install_pair({"surface": 0, "c0": 8, "cells": 2}, {"surface": 1, "c0": 0, "cells": 6})
+	s5.install_pair({"surface": 0, "c0": 0, "cells": 2}, {"surface": 0, "c0": 0, "cells": 2})
+	check(s5.installed.size() == 1, "2-5 문은 1쌍까지")
+	s5.run_script([{"dir": -1, "smart": false, "until": {"portal": 1}, "timeout": 4.0}])
+	check(is_equal_approx(float(s5.p.size), 2.7), "2-5 ×3 으로 2.70", str(s5.p.size))
+	s5.run_script([{"until": {"grounded": true}, "timeout": 2.0}])
+	var r5 := s5.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 10.0}])
+	check(bool(r5.won), "2-5 넓은 발 클리어", str(r5))
+	check(s5.gates[0].open, "2-5 두 발판이 게이트를 열었음")
+	_normal.append("2-5 넓은 발: 2.70 몸으로 2.8 떨어진 두 발판을 동시에 덮어 게이트가 열림")
+
+	# 2-6
+	var s6 := Sim.new(_idx_of_code("2-6"))
+	s6.install_pair({"surface": 0, "c0": 7, "cells": 3}, {"surface": 1, "c0": 2, "cells": 3})
+	s6.run_script([{"dir": -1, "smart": false, "until": {"portal": 1}, "timeout": 4.0}])
+	check(s6.gravity == Vector2i(0, -1), "2-6 천장 문으로 나오면 중력 ↑", str(s6.gravity))
+	s6.run_script([{"until": {"grounded": true}, "timeout": 2.0}])
+	check(absf(float(s6.p.cy) - 1.05) < 0.05, "2-6 천장에 붙어 섬", str(s6.p.cy))
+	var x_before: float = s6.p.cx
+	s6.run_script([{"dir": 1, "smart": false, "until": {}, "timeout": 0.4}])
+	check(float(s6.p.cx) > x_before + 0.4, "2-6 천장에서 오른쪽 키가 오른쪽으로 간다", "%.2f → %.2f" % [x_before, float(s6.p.cx)])
+	check(s6.remove_pair_near(Vector2(3.3, 0.65), 1.6) == 0, "2-6 천장 문을 회수")
+	check(s6.installed.is_empty(), "2-6 회수 후 문 0쌍")
+	s6.run_script([{"dir": 1, "smart": false, "until": {"wx": 10.3}, "timeout": 6.0}])
+	var r6i := s6.install_pair({"surface": 1, "c0": 14, "cells": 3}, {"surface": 2, "c0": 17, "cells": 3})
+	check(bool(r6i.ok), "2-6 천장 문 + 바닥 문 재설치", str(r6i.message))
+	s6.run_script([{"jump": true, "until": {"portal": 2}, "timeout": 4.0}])
+	check(s6.gravity == Vector2i(0, 1), "2-6 바닥 문으로 내려오면 중력 ↓", str(s6.gravity))
+	s6.run_script([{"until": {"grounded": true}, "timeout": 2.0}])
+	var r6 := s6.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 6.0}])
+	check(bool(r6.won), "2-6 천장의 문 클리어", str(r6))
+	_normal.append("2-6 천장의 문: 벽 문 → 천장 문(중력 ↑) → 천장 보행 → 회수 → 재설치 → 점프로 내려와 클리어")
+
+	# 2-7
+	var s7 := Sim.new(_idx_of_code("2-7"))
+	s7.install_pair({"surface": 0, "c0": 1, "cells": 2}, {"surface": 1, "c0": 0, "cells": 6})
+	s7.run_script([{"dir": -1, "smart": false, "until": {"portal": 1}, "timeout": 4.0}])
+	check(is_equal_approx(float(s7.p.size), 2.7), "2-7 ×3 으로 2.70", str(s7.p.size))
+	s7.run_script([{"until": {"grounded": true}, "timeout": 3.0}])
+	check(s7.check_checkpoints() != null, "2-7 큰 몸으로 체크포인트 저장")
+	s7.run_script([{"dir": 1, "smart": false, "until": {"wygt": 3.0}, "timeout": 4.0}])
+	s7.run_script([{"dir": 1, "smart": false, "until": {"grounded": true}, "timeout": 6.0}])
+	check(float(s7.p.cy) > 11.0, "2-7 13 m 낙하 끝에 발판에 착지", "%.2f" % float(s7.p.cy))
+	s7.run_script([{"until": {"gate": 0}, "timeout": 8.0}])
+	var r7 := s7.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 6.0}])
+	check(bool(r7.won), "2-7 떨어지는 시간 클리어", str(r7))
+	_normal.append("2-7 떨어지는 시간: 2.70 의 공기 저항으로 13 m 를 천천히 내려가 발판에 착지")
+
+	# 2-8
+	var s8 := Sim.new(_idx_of_code("2-8"))
+	s8.run_script([{"dir": 1, "smart": false, "until": {"portal": 1}, "timeout": 8.0}])
+	s8.run_script([{"until": {"gate": 0}, "timeout": 3.0}])
+	check(s8.gates[0].open, "2-8 상자가 저울을 눌러 3구역 문이 열림")
+	check(is_equal_approx(float(s8.crates[0].size), 0.45), "2-8 상자가 축소 문을 지나 0.45", str(s8.crates[0].size))
+	s8.place(4.9, 5.55)
+	s8.install_pair({"surface": 0, "c0": 6, "cells": 3}, {"surface": 1, "c0": 0, "cells": 3})
+	s8.run_script([{"dir": -1, "smart": false, "until": {"portal": 2}, "timeout": 6.0}])
+	check(float(s8.p.cx) > 9.0, "2-8 1:1 문으로 3구역 방향으로", str(s8.p.cx))
+	s8.run_script([{"dir": 1, "smart": false, "until": {"wx": 12.6}, "timeout": 6.0}])
+	check(s8.check_checkpoints() != null, "2-8 체크포인트 저장")
+	s8.install_pair({"surface": 2, "c0": 5, "cells": 4}, {"surface": 3, "c0": 0, "cells": 3})
+	s8.run_script([{"dir": 1, "smart": false, "until": {"portal": 3}, "timeout": 6.0}])
+	check(is_equal_approx(float(s8.p.size), 0.675), "2-8 3:4 로 0.675", str(s8.p.size))
+	var r8 := s8.run_script([{"dir": 1, "smart": false, "until": {"won": true}, "timeout": 8.0}])
+	check(bool(r8.won), "2-8 문 두 쌍 클리어", str(r8))
+	_normal.append("2-8 문 두 쌍: 상자·저울 → 1:1 이동 문 → 3:4 성장 문 → 0.675 로 0.70 틈·손잡이 통과 (2막 종합)")
+
+
+# ── 공기 저항 ──────────────────────────────────────────────────
+func _test_air_drag() -> void:
+	section("기믹 · 공기 저항과 낙하 속도")
+	var big := Sim.new(_idx_of_code("2-7"))
+	big.place(6.6, 0.65, 2.7)
+	big.run_script([{"dir": 1, "until": {"grounded": true}, "timeout": 6.0}])
+	var big_t: float = float(big.time)
+	var big_x: float = float(big.p.cx)
+	var small := Sim.new(_idx_of_code("2-7"))
+	small.place(6.6, 0.65, 0.9)
+	small.run_script([{"dir": 1, "until": {"dead": 1}, "timeout": 6.0}])
+	check(big_t > 1.5, "큰 몸(2.70)은 13 m 낙하에 1.5초 이상", str(big_t))
+	check(big_x > 12.6, "큰 몸은 발판(x>12.6)에 착지", str(big_x))
+	check(int(small.dead) >= 1, "작은 몸(0.90)은 빠르게 떨어져 발판을 놓치고 추락", str(small.dead))
+	_normal.append("공기 저항: 2.70 은 천천히(%.2f초) 떨어져 먼 발판에, 0.90 은 빠르게 떨어져 추락" % big_t)
+	_exception.append("공기 저항 무대에서 작은 몸은 발판을 지나쳐 화면 밖으로 추락→리스폰")
+	var noair := Sim.new(_idx_of_code("2-1"))
+	check(is_equal_approx(noair.air_coef(), 0.0), "공기 저항이 없는 무대는 예전과 같은 낙하")
+
+
+# ── 천장 문·천장 보행 ─────────────────────────────────────────
+func _test_ceiling_walk() -> void:
+	section("기믹 · 천장 문과 천장 보행")
+	var s := Sim.new(_idx_of_code("2-6"))
+	check(s.surface_cell_count(1) == 19, "천장 면 19칸", str(s.surface_cell_count(1)))
+	var pos := s.surface_door_pos(1, 2, 3)
+	check(absf(pos.y - 0.6) < 1e-6 and absf(pos.x - 3.3) < 1e-6, "천장 문 중심 = (3.3, 0.6)", str(pos))
+	s.place(1.4, 6.15)
+	var r := s.install_pair({"surface": 0, "c0": 7, "cells": 3}, {"surface": 1, "c0": 2, "cells": 3})
+	check(bool(r.ok), "벽 ↔ 천장 문 쌍 설치", str(r.message))
+	s.run_script([{"dir": -1, "smart": false, "until": {"portal": 1}, "timeout": 4.0}, {"until": {"grounded": true}, "timeout": 2.0}])
+	check(s.gravity == Vector2i(0, -1) and float(s.p.cy) < 1.2, "천장이 바닥이 되어 매달림", "%s %.2f" % [str(s.gravity), float(s.p.cy)])
+	var g_up := s.gravity
+	s.run_script([{"dir": 1, "smart": false, "until": {"wx": 6.9}, "timeout": 4.0}])
+	check(float(s.p.cx) > 5.0 and s.gravity == g_up, "천장을 걸어 천장 틈(1.3) 아래로 통과", str(s.p.cx))
+	_exception.append("천장 문 출구는 천장이 바닥이 되고, 벽 높이 1.9 아래 틈(1.3)은 바닥에서는 못 지나감")
+
+
+# ── 타이밍 게이트 ──────────────────────────────────────────────
+func _test_timing_gate() -> void:
+	section("기믹 · 시간에 따라 열리는 게이트")
+	var s := Sim.new(_idx_of_code("2-7"))
+	var open_seen := false
+	var closed_seen := false
+	for i in 700:
+		s.step({})
+		if s.gates[0].open:
+			open_seen = true
+		else:
+			closed_seen = true
+	check(open_seen and closed_seen, "게이트가 5초 주기로 열리고 닫힘", "open=%s closed=%s" % [str(open_seen), str(closed_seen)])
+	check(s.gates[0].get("cycle", 0.0) > 0.0 and not bool(s.gates[0].latch), "타이밍 게이트는 래치가 아님")
+	_normal.append("타이밍 게이트: 시간(120 Hz 결정적)에 따라 열리고 닫히는 문")
+
+
+# ── 다중 발판(넓은 발) ─────────────────────────────────────────
+func _test_multi_plates() -> void:
+	section("기믹 · 여러 발판 동시 판정")
+	var s := Sim.new(_idx_of_code("2-5"))
+	s.place(7.8, 5.25, 2.7)
+	s.step({})
+	s.step({})
+	check(s.plates[0].pressed and not s.plates[1].pressed, "한 발판만 덮으면 하나만 눌림")
+	check(not s.gates[0].open, "게이트는 닫힌 채 (모두 필요)")
+	_exception.append("넓은 발: 멀리 떨어진 발판 중 하나만 밟으면 게이트가 열리지 않음")
+	s.place(9.5, 5.25, 2.7)
+	s.step({})
+	check(s.plates[0].pressed and s.plates[1].pressed, "2.70 몸으로 두 발판을 동시에")
+	check(s.gates[0].open, "두 발판이 모두 눌리면 게이트 열림")
+	var s2 := Sim.new(_idx_of_code("2-5"))
+	s2.place(9.5, 6.15, 0.9)
+	s2.step({})
+	check(not s2.plates[0].pressed and not s2.plates[1].pressed, "작은 몸(0.90)은 발판(2.0 이상)을 누르지 못함")
+	_normal.append("다중 발판: 2.70 몸만 두 발판을 동시에 덮어 게이트가 열림")
+
+
+# ── 질량 합산 저울 ─────────────────────────────────────────────
+func _test_sum_plate() -> void:
+	section("기믹 · 질량 합산 저울 (상자 여러 개)")
+	var s := Sim.new(_idx_of_code("2-4"))
+	check(int(s.plates[1].need_bodies) == 3, "저울은 상자 3개를 요구")
+	for i in s.crates.size():
+		var c: Dictionary = s.crates[i]
+		c.size = 0.45
+		c.mass = 0.729
+		c.cx = 11.1
+		c.cy = 6.0 - 0.225 - float(i) * 0.45
+		c.on_ground = true
+	s.update_plates()
+	check(int(s.plates[1].bodies) == 3, "세 상자가 저울 위에 쌓임", str(s.plates[1].bodies))
+	check(absf(float(s.plates[1].mass) - 2.187) < 0.01, "합산 무게 2.19", str(s.plates[1].mass))
+	check(s.plates[1].pressed and s.gates[1].open, "합산 무게가 2.0 을 넘어 게이트 열림")
+	s.crates[2].cx = 3.0
+	s.crates[2].on_ground = false
+	s.update_plates()
+	check(not s.plates[1].pressed, "상자가 둘로 줄면 무게가 모자라 닫힘", str(s.plates[1].mass))
+	_exception.append("질량 합산 저울: 상자가 2개(무게 1.46)면 2.0 미달로 눌리지 않음")
+	_normal.append("질량 합산: 작아진 상자 3개(각 0.729)가 쌓여 합산 2.19 로 저울을 누름")
+
+
 func _test_goal_size_limit() -> void:
 	section("예외 · 출구는 손이 닿는 몸집만")
 	var s := Sim.new(3)
@@ -642,6 +949,14 @@ func _test_dialogue() -> void:
 	check(DialogueData.line(1, "start").contains("실험"), "S1 대사 = 실험 시작", DialogueData.line(1, "start"))
 	check(DialogueData.line(3, "unlock").contains("허락"), "S3 첫 허락 대사", DialogueData.line(3, "unlock"))
 	check(DialogueData.SPEAKER == "관리자", "화자 = 관리자")
+	for i in range(6, 14):
+		var lv: Dictionary = LevelDataScript.get_level(i)
+		check(DialogueData.has_line(int(lv.id), "start"), "%s 시작 대사 있음" % str(lv.code))
+		check(DialogueData.has_line(int(lv.id), "clear"), "%s 클리어 대사 있음" % str(lv.code))
+		check(DialogueData.has_line(int(lv.id), "unlock"), "%s 해금 대사 있음" % str(lv.code))
+	check(DialogueData.line(8, "start").contains("내가 정한 크기"), "2-2 명령조 대사", DialogueData.line(8, "start"))
+	check(DialogueData.line(14, "start").contains("2차 확인"), "2-8 2차 확인 대사", DialogueData.line(14, "start"))
+	_normal.append("2막 관리자 대사: 허락하는 상전에서 명령조(\"내가 정한 크기\", \"2차 확인\")로 변화")
 
 	var g := _new_game("user://t_dlg_settings.cfg", "user://t_dlg_records.cfg")
 	g.start_level(0)
@@ -728,8 +1043,8 @@ func _test_menu_flow() -> void:
 	check(g.hud.stage_label.text.begins_with("무대 1-2"), "HUD가 1-2로 갱신", g.hud.stage_label.text)
 	g.press_key(KEY_ESCAPE)
 	g.menu.buttons["stages"].pressed.emit()
-	check(g.menu.buttons.has("stage_6"), "클래식 C1 카드도 있음 (9번째 카드 index 6)")
-	g.menu.buttons["stage_6"].pressed.emit()
+	check(g.menu.buttons.has("stage_14"), "클래식 C1 카드도 있음 (17번째 카드 index 14)")
+	g.menu.buttons["stage_14"].pressed.emit()
 	check(str(g.sim.level.code) == "C1", "클래식 무대도 플레이 가능", str(g.sim.level.code))
 	_normal.append("스테이지 선택에서 1막·클래식 모두 진입 가능")
 
@@ -842,6 +1157,54 @@ func _test_install_through_game() -> void:
 
 
 # ── HUD ─────────────────────────────────────────────────────────────
+func _test_act2_through_game() -> void:
+	section("2막 게임 입력 · 설치 안내판·대사")
+	var g := _new_game("user://t_a2_settings.cfg", "user://t_a2_records.cfg")
+	g.start_level(_idx_of_code("2-2"))
+	check(str(g.sim.level.code) == "2-2", "2-2 진입", str(g.sim.level.code))
+	check(g.hud.stage_label.text.begins_with("무대 2-2"), "HUD 무대 2-2", g.hud.stage_label.text)
+	g.press_key(KEY_F)
+	check(g.installer.active, "F 로 설치 모드")
+	g.installer.aim(0, 5, 4)
+	check(str(g.hud.install_status.text).contains("2:3") and str(g.hud.install_status.text).contains("허락 비율"), "안내판에 허락 비율", g.hud.install_status.text)
+	g.press_key(KEY_ENTER)
+	g.advance(1.0 / 60.0)
+	check(str(g.hud.install_status.text).contains("예상 배율"), "첫 문 뒤 예상 배율 표시", g.hud.install_status.text)
+	g.installer.aim(1, 0, 2)
+	g.press_key(KEY_ENTER)
+	check(g.sim.installed.size() == 1, "2-2 첫 쌍 설치", str(g.sim.installed.size()))
+	check(g.hud.dialogue_visible() and g.hud.speaker_line.text.contains("계산"), "2-2 해금 대사", g.hud.speaker_line.text)
+	g.press_key(KEY_F)
+	check(not g.installer.active, "F 로 설치 모드 종료 (2쌍 무대)")
+	Input.action_press("pp_right")
+	var t := 0.0
+	while t < 4.0 and int(g.sim.portals) < 1:
+		g.advance(1.0 / 60.0)
+		t += 1.0 / 60.0
+	Input.action_release("pp_right")
+	check(int(g.sim.portals) == 1, "게임 입력으로 2:3 문 통과", str(g.sim.portals))
+	check(absf(float(g.sim.p.size) - 0.45) < 0.01, "입력으로 0.45 로 축소", str(g.sim.p.size))
+	_normal.append("2막 게임 입력: F 설치 모드 → 안내판 허락 비율·예상 배율 → Enter 두 번 → 이동으로 0.45")
+
+	g.start_level(_idx_of_code("2-6"))
+	g.press_key(KEY_F)
+	g.installer.aim(0, 7, 3)
+	g.press_key(KEY_ENTER)
+	g.installer.aim(1, 2, 3)
+	g.press_key(KEY_ENTER)
+	check(g.sim.installed.size() == 1, "2-6 벽↔천장 문 설치", str(g.sim.installed.size()))
+	Input.action_press("pp_left")
+	t = 0.0
+	while t < 3.0 and int(g.sim.portals) < 1:
+		g.advance(1.0 / 60.0)
+		t += 1.0 / 60.0
+	Input.action_release("pp_left")
+	check(g.sim.gravity == Vector2i(0, -1), "2-6 게임 입력으로 천장 중력", str(g.sim.gravity))
+	g.advance(0.5)
+	check(g.hud.grav_chip.text == "중력 ↑", "HUD 중력 칩 ↑", g.hud.grav_chip.text)
+	_normal.append("2-6 게임 입력: 벽↔천장 문을 세워 통과하면 HUD 중력 칩이 ↑ 로 바뀌고 천장에 매달림")
+
+
 func _test_hud() -> void:
 	section("HUD · 크기 배너·중력·미니맵·체크포인트")
 	var g := _new_game("user://t_hud_settings.cfg", "user://t_hud_records.cfg")
