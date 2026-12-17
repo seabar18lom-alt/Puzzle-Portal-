@@ -10,7 +10,7 @@ PC용 실행 파일로 빌드했습니다.
 
 ## 다운로드 · 실행
 
-1. [Releases](https://github.com/seabar18lom-alt/portal-puzzle/releases/latest) 에서
+1. [Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest) 에서
    **`PortalPuzzle-v0.1.0-win64.zip`** 을 받습니다.
 2. 압축을 풀고 **`PortalPuzzle.exe`** 를 더블클릭합니다.
    - 처음 실행 때 Windows SmartScreen 이 뜨면 **[추가 정보] → [실행]** 을 누르면 됩니다.
