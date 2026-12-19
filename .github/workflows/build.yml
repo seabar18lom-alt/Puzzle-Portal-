@@ -1,0 +1,101 @@
+name: Build EXE + APK
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  GODOT_VERSION: '4.7.2'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        id: c
+        with:
+          path: |
+            ~/gb/godot
+            ~/.local/share/godot/export_templates/4.7.2.stable
+          key: godot-4.7.2-win-android-v1
+      - name: Download Godot 4.7.2 + templates
+        if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          D=~/.local/share/godot/export_templates/4.7.2.stable
+          mkdir -p ~/gb "$D" /tmp/u
+          B=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          curl -sSL --retry 3 -o /tmp/g.zip $B/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          unzip -q /tmp/g.zip -d /tmp/u
+          mv /tmp/u/Godot_v${GODOT_VERSION}-stable_linux.x86_64 ~/gb/godot
+          chmod +x ~/gb/godot
+          curl -sSL --retry 3 -o /tmp/t.tpz $B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          unzip -q -o /tmp/t.tpz "templates/windows_release_x86_64.exe" "templates/android_debug.apk" "templates/version.txt" -d /tmp/u
+          mv /tmp/u/templates/* "$D/"
+      - name: Configure Android SDK, debug keystore
+        run: |
+          set -e
+          SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}
+          {
+            echo "ANDROID_SDK_ROOT=$SDK"
+            echo "GODOT=$HOME/gb/godot"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$RUNNER_TEMP/debug.keystore"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.7.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          export/android/debug_keystore = "$RUNNER_TEMP/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - name: Import and test
+        run: |
+          set -eo pipefail
+          "$GODOT" --headless --path . --import >/dev/null 2>&1
+          "$GODOT" --headless --path . -s res://tests/test_runner.gd 2>&1 | tee /tmp/test.log | tail -3
+          grep -q "0 failed" /tmp/test.log
+      - name: Export Windows EXE and Android debug APK
+        run: |
+          set -e
+          mkdir -p build
+          "$GODOT" --headless --path . --export-release "Windows Desktop" build/PortalPuzzle.exe > /tmp/w.log 2>&1 || { tail -60 /tmp/w.log; exit 1; }
+          "$GODOT" --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk > /tmp/a.log 2>&1 || { tail -60 /tmp/a.log; exit 1; }
+          tail -4 /tmp/a.log
+          ls -la build/PortalPuzzle.exe build/PortalPuzzle-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortalPuzzle-windows-exe
+          path: build/PortalPuzzle.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortalPuzzle-android-debug-apk
+          path: build/PortalPuzzle-debug.apk
+          if-no-files-found: error
+      - name: Attach to existing release on tag push
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG=$GITHUB_REF_NAME
+          cp build/PortalPuzzle.exe build/PortalPuzzle-$TAG-win64.exe
+          cp build/PortalPuzzle-debug.apk build/PortalPuzzle-$TAG-android-debug.apk
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/PortalPuzzle-$TAG-win64.exe build/PortalPuzzle-$TAG-android-debug.apk -R "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "No release for $TAG yet; skipped upload"
+          fi
