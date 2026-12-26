@@ -61,19 +61,27 @@ jobs:
           export/android/debug_keystore_pass = "android"
           EOF
           keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-      - name: Import and test
+      - name: Import and run headless tests (fail-fast gate)
         run: |
           set -eo pipefail
-          "$GODOT" --headless --path . --import >/dev/null 2>&1
-          "$GODOT" --headless --path . -s res://tests/test_runner.gd 2>&1 | tee /tmp/test.log | tail -3
+          "$GODOT" --headless --path . --import >/tmp/import.log 2>&1
+          "$GODOT" --headless --path . -s res://tests/test_runner.gd 2>&1 | tee /tmp/test.log
+          echo "TEST_LOG_LINES=$(wc -l < /tmp/test.log)"
           grep -q "0 failed" /tmp/test.log
+          if grep -qE "SCRIPT ERROR:|Parse Error:" /tmp/test.log; then
+            echo "Script or parse error detected in headless test output!"
+            exit 1
+          fi
+          "$GODOT" --headless --path . -- --selftest 2>&1 | tee /tmp/selftest.log
+          grep -q "ALL OK" /tmp/selftest.log
       - name: Export Windows EXE and Android debug APK
         run: |
           set -e
           mkdir -p build
           "$GODOT" --headless --path . --export-release "Windows Desktop" build/PortalPuzzle.exe > /tmp/w.log 2>&1 || { tail -60 /tmp/w.log; exit 1; }
           "$GODOT" --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk > /tmp/a.log 2>&1 || { tail -60 /tmp/a.log; exit 1; }
-          tail -4 /tmp/a.log
+          tail -6 /tmp/a.log
+          sha256sum build/PortalPuzzle.exe build/PortalPuzzle-debug.apk | tee build/SHA256SUMS.txt
           ls -la build/PortalPuzzle.exe build/PortalPuzzle-debug.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -85,17 +93,26 @@ jobs:
           name: PortalPuzzle-android-debug-apk
           path: build/PortalPuzzle-debug.apk
           if-no-files-found: error
-      - name: Attach to existing release on tag push
+      - name: Publish or update GitHub Release on tag push
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           TAG=$GITHUB_REF_NAME
-          cp build/PortalPuzzle.exe build/PortalPuzzle-$TAG-win64.exe
-          cp build/PortalPuzzle-debug.apk build/PortalPuzzle-$TAG-android-debug.apk
+          EXE="build/PortalPuzzle-$TAG-win64.exe"
+          APK="build/PortalPuzzle-$TAG-android-debug.apk"
+          SUM="build/SHA256SUMS-$TAG.txt"
+          cp build/PortalPuzzle.exe "$EXE"
+          cp build/PortalPuzzle-debug.apk "$APK"
+          (cd build && sha256sum "PortalPuzzle-$TAG-win64.exe" "PortalPuzzle-$TAG-android-debug.apk" > "SHA256SUMS-$TAG.txt")
+          cat "$SUM"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/PortalPuzzle-$TAG-win64.exe build/PortalPuzzle-$TAG-android-debug.apk -R "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$EXE" "$APK" "$SUM" -R "$GITHUB_REPOSITORY" --clobber
           else
-            echo "No release for $TAG yet; skipped upload"
+            if [ -f "docs/release-notes-$TAG.md" ]; then
+              gh release create "$TAG" "$EXE" "$APK" "$SUM" -R "$GITHUB_REPOSITORY" --title "포탈 크기 퍼즐 $TAG — 1인칭 3D" --notes-file "docs/release-notes-$TAG.md"
+            else
+              gh release create "$TAG" "$EXE" "$APK" "$SUM" -R "$GITHUB_REPOSITORY" --title "포탈 크기 퍼즐 $TAG" --generate-notes
+            fi
           fi
