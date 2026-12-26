@@ -16,6 +16,9 @@ const ChamberBuilderRef = preload("res://scripts/levels/chamber_builder.gd")
 const StoryDialogueRef = preload("res://scripts/core/story_dialogue.gd")
 const SettingsRef = preload("res://scripts/core/game_settings.gd")
 const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
+const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
+const CustomStoreRef = preload("res://scripts/editor/custom_stage_store.gd")
+const CreativeEditorRef = preload("res://scripts/editor/creative_editor.gd")
 
 var passed: int = 0
 var failed: int = 0
@@ -29,7 +32,7 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	await process_frame
-	print("=== 포탈 크기 퍼즐 v1.0.0 (1인칭 3D) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.1.0 (1인칭 3D + 창작모드) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -40,6 +43,11 @@ func _run_all() -> void:
 	await _test_game_state_transitions_and_records()
 	await _test_pc_and_mobile_inputs_and_settings()
 	await _test_live_movement_grab_and_stabilization()
+	await _test_creative_palette_edit_undo_redo()
+	_test_json_roundtrip_and_store_crud()
+	_test_json_validation_rejections()
+	await _test_editor_test_play_and_return()
+	await _test_custom_stage_discovery_and_play()
 	_cleanup()
 	await process_frame
 	_report()
@@ -538,4 +546,290 @@ func _test_live_movement_grab_and_stabilization() -> void:
 	for _i in 15:
 		await physics_frame
 	check(absf(game.player.roll_offset) < deg_to_rad(5.0), "포탈 통과 후 카메라 롤 수평 안정화 완료", "rem=%.3f" % game.player.roll_offset)
+
+
+func _clean_dir(user_dir: String) -> void:
+	var da := DirAccess.open(user_dir)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var fn := da.get_next()
+	while fn != "":
+		if not da.current_is_dir():
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(user_dir.path_join(fn)))
+		fn = da.get_next()
+	da.list_dir_end()
+
+
+# ── 11. 창작모드 전체 팔레트 설치·삭제·속성편집·Undo/Redo ─────────────
+
+func _test_creative_palette_edit_undo_redo() -> void:
+	section("11. 창작모드 전체 팔레트 설치 · 삭제 · 속성 편집 · Undo/Redo")
+
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	var ed: CreativeEditor = _spawn(CreativeEditorRef.new())
+	ed.attach_chamber(chamber)
+	await process_frame
+	ed.enter_editor(false)
+	await process_frame
+
+	check(SerializerRef.PALETTE.size() == 10, "창작모드 팔레트 10종 구성 확인")
+	check(absf(ed.grid_snap - 1.0) < 0.001, "기본 그리드 스냅 = 1.0m")
+	check(absf(ed.toggle_grid_snap() - 0.5) < 0.001, "그리드 스냅 0.5m 토글")
+	check(ed.snap_vector(Vector3(1.24, 0.76, -2.3)).is_equal_approx(Vector3(1.0, 1.0, -2.5)), "0.5m 그리드 스냅 좌표 계산 정확")
+	ed.toggle_grid_snap()
+	check(absf(ed.rotate_placement(90.0) - 90.0) < 0.01, "배치 회전 90도 적용")
+
+	# 전체 10종 블록·기믹 모두 설치 검증
+	var placed_uids := {}
+	for i in SerializerRef.PALETTE.size():
+		var entry := ed.select_palette(i)
+		var t := str(entry["type"])
+		var pos := Vector3(-6.0 + float(i) * 1.4, 1.0 if t != "spawn_point" and t != "exit_gate" and t != "pressure_plate" else 0.05, -2.0)
+		var created := ed.place_item(t, pos)
+		check(not created.is_empty() and str(created["type"]) == t, "팔레트 타입 '%s' 설치 성공" % t)
+		placed_uids[t] = str(created["uid"])
+
+	await process_frame
+	check(chamber.cubes.size() >= 1 and chamber.plates.size() >= 1 and chamber.gates.size() >= 1 and chamber.fixed_portals.size() >= 1, "ChamberBuilder에 큐브·압력판·개폐문·고정포탈 100% 반영")
+
+	# 선택 오브젝트 속성 편집 (압력판 무게 45kg + ID p_custom, 개폐문 다중 압력판 연결)
+	var plate_uid := str(placed_uids["pressure_plate"])
+	var gate_uid := str(placed_uids["door_gate"])
+	var fp_uid := str(placed_uids["fixed_portal"])
+	check(ed.update_item_properties(plate_uid, {"object_id": "p_heavy", "required_mass": 45.0}), "압력판 속성(ID·무게) 편집 성공")
+	check(ed.update_item_properties(gate_uid, {"object_id": "g_main", "linked_plates": ["p_heavy"]}), "연동 개폐문 압력판 ID 연결 편집 성공")
+	check(ed.update_item_properties(fp_uid, {"portal_color": "orange", "portal_scale": 2.0}), "고정 포탈 색상·배율(2.0x) 편집 성공")
+
+	var gate_item := ed.get_item_by_uid(gate_uid)
+	check((gate_item["linked_plates"] as Array).has("p_heavy"), "개폐문 linked_plates 속성 반영 확인")
+
+	# 삭제 → Undo → Redo 검증
+	var count_before_del: int = (ed.stage_doc["items"] as Array).size()
+	var cube_uid := str(placed_uids["physics_cube"])
+	check(ed.delete_item(cube_uid), "배치 오브젝트 삭제 성공")
+	check((ed.stage_doc["items"] as Array).size() == count_before_del - 1, "삭제 후 오브젝트 수 감소")
+	check(ed.can_undo() and ed.undo(), "Ctrl+Z Undo 실행 성공")
+	check((ed.stage_doc["items"] as Array).size() == count_before_del and not ed.get_item_by_uid(cube_uid).is_empty(), "Undo로 삭제된 큐브 복원")
+	check(ed.can_redo() and ed.redo(), "Ctrl+Y Redo 실행 성공")
+	check((ed.stage_doc["items"] as Array).size() == count_before_del - 1, "Redo로 삭제 재적용")
+
+	# 전체 초기화 + Undo 복구 검증
+	ed.clear_all_stage()
+	check((ed.stage_doc["items"] as Array).size() == 5, "전체 초기화 시 기본 템플릿(바닥+패널2+스폰+출구) 복귀")
+	check(ed.undo() and (ed.stage_doc["items"] as Array).size() == count_before_del - 1, "전체 초기화 직후 Undo로 편집 상태 복구")
+
+
+# ── 12. JSON 저장 → 재로드 왕복 무손실 검증 & 파일 CRUD ────────────────
+
+func _test_json_roundtrip_and_store_crud() -> void:
+	section("12. JSON 스키마 v1 저장 · 재로드 왕복 무손실 · 복제/삭제/가져오기")
+
+	var tdir := "user://t_v11_custom_stages"
+	CustomStoreRef.ensure_dir(tdir)
+	_clean_dir(tdir)
+
+	var doc := SerializerRef.make_default_stage("왕복 검증 방", "custom_roundtrip")
+	doc["hint"] = "2.0x 고정 포탈로 큐브를 키워 45kg 발판을 누르세요."
+	var items: Array = doc["items"]
+	items.append(SerializerRef.make_item("physics_cube", Vector3(-2.5, 0.7, 2.0), {"uid": "rt_c1", "object_id": "c1", "scale": 1.0, "base_mass": 10.0}))
+	items.append(SerializerRef.make_item("pressure_plate", Vector3(2.5, 0.0, 0.0), {"uid": "rt_p1", "object_id": "p1", "required_mass": 45.0, "size": Vector3(2.5, 0.2, 2.5)}))
+	items.append(SerializerRef.make_item("door_gate", Vector3(0.0, 2.0, -3.0), {"uid": "rt_g1", "object_id": "g1", "linked_plates": ["p1"], "rot_y": 0.0}))
+	items.append(SerializerRef.make_item("fixed_portal", Vector3(-7.1, 2.2, 0.0), {"uid": "rt_fp1", "portal_color": "blue", "portal_scale": 1.0, "portal_normal": Vector3(1, 0, 0)}))
+	items.append(SerializerRef.make_item("fixed_portal", Vector3(7.1, 2.6, 0.0), {"uid": "rt_fp2", "portal_color": "orange", "portal_scale": 2.0, "portal_normal": Vector3(-1, 0, 0)}))
+	doc["items"] = items
+
+	var saved := CustomStoreRef.save_stage(doc, "roundtrip_test.json", tdir)
+	check(bool(saved["ok"]), "사용자 스테이지 JSON 디스크 저장 성공", str(saved.get("errors", [])))
+
+	var loaded := CustomStoreRef.load_stage(str(saved["path"]))
+	check(bool(loaded["ok"]), "저장된 JSON 재로드 및 스키마 검증 통과", str(loaded.get("errors", [])))
+	var ldoc: Dictionary = loaded["doc"]
+	check(int(ldoc["schema_version"]) == 1 and str(ldoc["title"]) == "왕복 검증 방", "스키마 버전·제목 무손실 보존")
+	check((ldoc["items"] as Array).size() == items.size(), "전체 아이템 개수 무손실 보존 (%d개)" % items.size())
+
+	var found_gate := {}
+	var found_fp := {}
+	for it in ldoc["items"]:
+		if str(it["uid"]) == "rt_g1":
+			found_gate = it
+		elif str(it["uid"]) == "rt_fp2":
+			found_fp = it
+	check((found_gate.get("linked_plates", []) as Array).has("p1"), "개폐문 linked_plates 무손실 왕복")
+	check(str(found_fp.get("portal_color", "")) == "orange" and absf(float(found_fp.get("portal_scale", 0.0)) - 2.0) < 0.001, "고정 포탈 색상·2.0x 배율 무손실 왕복")
+
+	# 복제 · 내보내기/가져오기 · 삭제
+	var dup := CustomStoreRef.duplicate_stage(str(saved["path"]), tdir)
+	check(bool(dup["ok"]), "사용자 스테이지 복제 성공")
+	check(CustomStoreRef.list_user_stages(tdir).size() == 2, "사용자 스테이지 목록 2개 확인")
+	var exp := CustomStoreRef.export_to_clipboard(ldoc)
+	check(bool(exp["ok"]) and str(exp["json"]).find("schema_version") >= 0, "JSON 내보내기 직렬화 성공")
+	var imp := CustomStoreRef.import_from_text_or_path(str(exp["json"]), false, tdir)
+	check(bool(imp["ok"]) and str((imp["doc"] as Dictionary)["title"]) == "왕복 검증 방", "JSON 텍스트 가져오기 성공")
+	check(CustomStoreRef.delete_stage(str(dup["path"])), "복제 스테이지 삭제 성공")
+	check(CustomStoreRef.list_user_stages(tdir).size() == 1, "삭제 후 목록 1개 확인")
+
+
+# ── 13. 깨진 JSON / 스폰·출구 누락 / 알 수 없는 기믹 / 범위 초과 거부 ──
+
+func _test_json_validation_rejections() -> void:
+	section("13. 깨진 JSON · 필수 노드 누락 · 미지 타입 · 범위 초과 안전 거부")
+
+	var r_broken := SerializerRef.parse_and_validate_json("{broken json ::: [")
+	check(not bool(r_broken["ok"]), "깨진 JSON 문법 안전 거부")
+
+	var r_ver := SerializerRef.validate_stage_dict({"schema_version": 99, "title": "bad", "items": []})
+	check(not bool(r_ver["ok"]), "미지원 schema_version(99) 거부")
+
+	# 스폰 누락
+	var no_spawn := SerializerRef.make_default_stage("스폰 없음")
+	var ns_items: Array = []
+	for it in no_spawn["items"]:
+		if str(it["type"]) != "spawn_point":
+			ns_items.append(it)
+	no_spawn["items"] = ns_items
+	check(not bool(SerializerRef.validate_stage_dict(no_spawn)["ok"]), "스폰 포인트 누락 스테이지 거부")
+
+	# 출구 누락
+	var no_exit := SerializerRef.make_default_stage("출구 없음")
+	var ne_items: Array = []
+	for it in no_exit["items"]:
+		if str(it["type"]) != "exit_gate":
+			ne_items.append(it)
+	no_exit["items"] = ne_items
+	check(not bool(SerializerRef.validate_stage_dict(no_exit)["ok"]), "출구 게이트 누락 스테이지 거부")
+
+	# 알 수 없는 기믹 타입
+	var bad_type := SerializerRef.make_default_stage("알 수 없는 타입")
+	(bad_type["items"] as Array).append({"uid": "x", "type": "unknown_turret", "pos": [0, 1, 0], "size": [1, 1, 1], "scale": 1.0})
+	check(not bool(SerializerRef.validate_stage_dict(bad_type)["ok"]), "알 수 없는 기믹 타입(unknown_turret) 거부")
+
+	# 좌표 범위 초과 & 고정 포탈 배율 범위 초과
+	var bad_range := SerializerRef.make_default_stage("범위 초과")
+	(bad_range["items"] as Array).append(SerializerRef.make_item("wall_block", Vector3(500.0, 0.0, 0.0)))
+	check(not bool(SerializerRef.validate_stage_dict(bad_range)["ok"]), "좌표 범위 초과(x=500) 거부")
+
+	var bad_pscale := SerializerRef.make_default_stage("포탈 배율 초과")
+	(bad_pscale["items"] as Array).append(SerializerRef.make_item("fixed_portal", Vector3(0.0, 2.0, 0.0), {"portal_scale": 5.0}))
+	check(not bool(SerializerRef.validate_stage_dict(bad_pscale)["ok"]), "고정 포탈 배율 초과(5.0x) 거부")
+
+
+# ── 14. 에디터 → 즉시 테스트 플레이 → 에디터 복귀 상태 보존 ───────────
+
+func _test_editor_test_play_and_return() -> void:
+	section("14. 에디터 → 즉시 테스트 플레이 → 에디터 복귀 상태 보존")
+
+	var spath := "user://t_v11_ed_settings.cfg"
+	var rpath := "user://t_v11_ed_records.cfg"
+	var udir := "user://t_v11_ed_stages"
+	_fresh_file(spath)
+	_fresh_file(rpath)
+	CustomStoreRef.ensure_dir(udir)
+	_clean_dir(udir)
+
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = spath
+	game.records_path = rpath
+	game.user_stages_dir = udir
+	_spawn(game)
+	await process_frame
+
+	# 창작모드 진입 + 블록/고정포탈 배치
+	game.open_creative_mode(false)
+	await process_frame
+	check(game.state == game.GameState.EDITOR and game.editor_ui.visible, "창작모드 진입 → EDITOR 상태 및 UI 표시")
+
+	game.editor.place_item("wall_block", Vector3(2.0, 1.0, 0.0), {"uid": "keep_wall"})
+	game.editor.place_item("fixed_portal", Vector3(-7.1, 2.2, 0.0), {"uid": "keep_fp_b", "portal_color": "blue", "portal_scale": 1.0, "portal_normal": Vector3(1, 0, 0)})
+	game.editor.place_item("fixed_portal", Vector3(7.1, 2.6, 0.0), {"uid": "keep_fp_o", "portal_color": "orange", "portal_scale": 2.0, "portal_normal": Vector3(-1, 0, 0)})
+	var count_before_play: int = (game.editor.stage_doc["items"] as Array).size()
+	var cam_before_play: Vector3 = game.editor.global_position
+
+	# 즉시 테스트 플레이 전환
+	check(game.start_editor_test_play(), "에디터 → 즉시 테스트 플레이(P) 전환 성공")
+	await process_frame
+	check(game.state == game.GameState.PLAYING and game.is_editor_test_play, "테스트 플레이 PLAYING 상태 활성")
+	check(game.portal_mgr.both_active(), "사전 배치 고정 포탈(파랑 1.0x + 주황 2.0x) 자동 활성화")
+	check(absf(game.portal_mgr.orange_portal.portal_scale - 2.0) < 0.01, "주황 고정 포탈 배율 2.0x 적용")
+
+	# 에디터로 복귀 시 배치·Undo 스택·카메라 위치 유지 검증
+	game.return_to_editor()
+	await process_frame
+	check(game.state == game.GameState.EDITOR and not game.is_editor_test_play, "에디터로 복귀(Tab) 성공")
+	check((game.editor.stage_doc["items"] as Array).size() == count_before_play, "복귀 후 배치 오브젝트 개수 보존")
+	check(not game.editor.get_item_by_uid("keep_wall").is_empty(), "복귀 후 수정한 블록(keep_wall) 보존")
+	check(game.editor.can_undo(), "복귀 후 Undo 히스토리 보존")
+	check(game.editor.global_position.distance_to(cam_before_play) < 0.01, "복귀 후 에디터 비행 카메라 위치 보존")
+
+	# 모바일 터치 에디터 컨트롤 동작 검증
+	game.settings.touch_mode = "on"
+	game._apply_settings_to_scene()
+	game.editor_ui.emit_signal("touch_move_changed", Vector2(0.0, -1.0))
+	game.editor_ui.emit_signal("touch_vertical_changed", 1.0)
+	check(game.editor.virtual_move.y < -0.9 and game.editor.virtual_vertical > 0.9, "모바일 창작모드 이동 스틱 및 상승 버튼 연동")
+	game.editor_ui.emit_signal("touch_move_changed", Vector2.ZERO)
+	game.editor_ui.emit_signal("touch_vertical_changed", 0.0)
+
+
+# ── 15. 사용자/번들 커스텀 스테이지 자동 등록 · 로드 · 클리어 기록 ────
+
+func _test_custom_stage_discovery_and_play() -> void:
+	section("15. 사용자 스테이지 & res://levels/custom/ 자동 등록 · 로드 · 클리어")
+
+	var spath := "user://t_v11_play_settings.cfg"
+	var rpath := "user://t_v11_play_records.cfg"
+	var udir := "user://t_v11_play_stages"
+	_fresh_file(spath)
+	_fresh_file(rpath)
+	CustomStoreRef.ensure_dir(udir)
+	_clean_dir(udir)
+
+	# res://levels/custom/ 자동 로드 확인
+	var bundled := LevelCatalogRef.bundled_custom_stages()
+	check(bundled.size() >= 1, "res://levels/custom/ 번들 커스텀 스테이지 자동 로드 (%d개)" % bundled.size())
+	var b_chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	b_chamber.build_stage(bundled[0], false)
+	await process_frame
+	var brep := b_chamber.validate_integrity()
+	check(bool(brep["ok"]), "번들 커스텀 스테이지 ChamberBuilder 무결성 통과", str(brep["errors"]))
+
+	# 사용자 스테이지 저장 후 LevelCatalog 자동 등록 확인
+	var udoc := SerializerRef.make_default_stage("유저 자동등록 테스트", "custom_auto_room")
+	var saved := CustomStoreRef.save_stage(udoc, "auto_room.json", udir)
+	check(bool(saved["ok"]), "사용자 커스텀 스테이지 저장 성공")
+	var user_list := LevelCatalogRef.user_custom_stages(udir)
+	check(user_list.size() == 1 and str(user_list[0]["custom_id"]) == "custom_auto_room", "LevelCatalog.user_custom_stages 자동 등록 확인")
+	var all_playable := LevelCatalogRef.all_playable_stages(udir)
+	check(all_playable.size() >= 14, "전체 플레이 가능 목록 = 본편 12 + 번들 1+ + 사용자 1 (%d개)" % all_playable.size())
+
+	# 메인 메뉴 → 사용자 스테이지 탭 → 실제 플레이 → 클리어 기록 영속화
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = spath
+	game.records_path = rpath
+	game.user_stages_dir = udir
+	_spawn(game)
+	await process_frame
+
+	game.menu.user_stages_dir = udir
+	game.menu.show_stage_select("custom")
+	await process_frame
+	check(game.menu.active_screen == "stages" and game.menu.stage_select_tab == "custom", "스테이지 선택 '사용자 스테이지' 탭 표시")
+
+	game.start_custom_stage(user_list[0])
+	await process_frame
+	check(game.state == game.GameState.PLAYING and game.hud.visible, "사용자 스테이지 본편 동일 HUD로 플레이 시작")
+	game.stage_elapsed = 9.87
+	game._on_exit_reached()
+	await process_frame
+	check(game.state == game.GameState.CLEARED, "사용자 스테이지 출구 도달 → CLEARED 전이")
+	check(bool(game.records["custom"]["custom_auto_room"]["cleared"]), "사용자 스테이지 클리어 기록 저장")
+
+	var game2: Node = load("res://main.tscn").instantiate()
+	game2.settings_path = spath
+	game2.records_path = rpath
+	game2.user_stages_dir = udir
+	_spawn(game2)
+	await process_frame
+	check(bool(game2.records["custom"]["custom_auto_room"]["cleared"]), "디스크에서 사용자 스테이지 클리어 기록 복원")
+
 

@@ -1,9 +1,9 @@
-# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.0.0 — 1인칭 3D
+# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.1.0 — 1인칭 3D + 창작모드
 
 **파란 문과 주황 문의 크기 비율(`0.5x ~ 2.0x`)**에 따라 통과한 플레이어·큐브의 **스케일·질량·이동속도·점프력**이 물리적으로 변환되는 **진짜 1인칭 3D 퍼즐 게임**입니다.
 
 - 엔진: **Godot 4.7.2** (GDScript · 3D `CharacterBody3D` + `Camera3D` + `SubViewport` 포탈 투과 · GL Compatibility)
-- 버전: **v1.0.0** — 1인용 본편 **12개 3D 테스트룸** (1막 각성 · 2막 비율의 지배 · 3막 청출어람 엔딩)
+- 버전: **v1.1.0** — 1인용 본편 **12개 3D 테스트룸** + **마인크레프트식 1인칭 3D 창작모드**(JSON v1 저장·공유·즉시 테스트 플레이·`res://levels/custom/` 자동 편입)
 - 플랫폼: **Windows 64비트 EXE** · **Android APK (디버그 서명)** — GitHub Actions 자동 검증·빌드·릴리스
 - 기존 2D/2.5D 사이드뷰 버전(`v0.1.0 ~ v0.3.0`)은 Git 태그 `v0.3.0` 및 [`docs/legacy-2d/`](docs/legacy-2d/README.md)에 보존되어 있습니다.
 
@@ -70,16 +70,30 @@
 
 ---
 
+## 마인크레프트식 1인칭 창작모드 (v1.1.0)
+
+- **진입**: 메인 메뉴 → **[창작모드 (1인칭 3D 블록 에디터)]**
+- **자유 비행 & 편집 (PC)**: `WASD` 이동 · `Space` 상승 · `Shift`/`Ctrl` 하강 · 좌클릭 설치 · 우클릭 삭제 · `1~9, 0`/휠 팔레트 10종 선택 · `G` 그리드 스냅(`1.0m`/`0.5m`) · `R` 90° 회전 · `E` 속성 편집 · `Ctrl+Z`/`Ctrl+Y` Undo/Redo · `P` 즉시 테스트 플레이 (`Tab`/`Esc`로 에디터 복귀) · `Alt` 커서 토글
+- **모바일 터치 에디터**: 좌측 이동 스틱 · 우측 드래그 시점 · `▲ 상승`/`▼ 하강` · 설치 · 삭제 · 속성 · 테스트 버튼 자동 표시
+- **JSON 직렬화 (`schema_version: 1`)**: `user://custom_stages/*.json` 저장·복제·삭제·클립보드 내보내기/가져오기, `res://levels/custom/*.json` 자동 확장 로드, 메인 메뉴 **[스테이지 선택 → 사용자 스테이지]** 탭에서 바로 플레이 가능
+
+---
+
 ## 프로젝트 구조
 
 ```text
 project.godot / main.tscn / export_presets.cfg
+levels/custom/                    번들 확장 JSON 스테이지 (LevelCatalog 자동 로드)
 scripts/
-  game.gd                         메인 상태 기계(MENU/PLAYING/PAUSED/CLEARED/ENDING), 입력·기록
+  game.gd                         메인 상태 기계(MENU/PLAYING/PAUSED/CLEARED/ENDING/EDITOR), 입력·기록
   audio.gd                        프로시저럴 효과음(SFX) + 앰비언트 배경음 루프(BGM)
   core/
     game_settings.gd              감도·볼륨·화질·SubViewport·터치 자동감지·키바인딩 설정
     story_dialogue.gd             12개 테스트룸 한국어 대사 및 청출어람 엔딩 에필로그
+  editor/
+    stage_serializer.gd           JSON v1 스키마 직렬화·엄격 검증·ChamberBuilder 변환
+    custom_stage_store.gd         user://custom_stages/ 및 res://levels/custom/ CRUD·내보내기/가져오기
+    creative_editor.gd            1인칭 Noclip 비행 에디터·그리드 스냅 고스트·Undo/Redo
   portal/
     portal_math.gd                3D 포탈 기저·표면 적합·비율 변환·운동량·롤/중력·가상 카메라 수학
     portal_node.gd                3D 포탈 노드(SubViewport 투과 + 폴백, Area3D 텔레포트)
@@ -92,18 +106,20 @@ scripts/
     door_gate.gd                  발판 연동 보안 게이트
     exit_trigger.gd               출구 트리거(잠금·크기 조건·엔딩 코어)
   levels/
-    level_catalog.gd              12개 3D 테스트룸 설계 데이터
-    chamber_builder.gd            3D PBR 테스트룸 빌더 + 자동 무결성 검증(validate_integrity)
+    level_catalog.gd              본편 12 테스트룸 + 커스텀 JSON 스테이지 통합 카탈로그
+    chamber_builder.gd            3D PBR 테스트룸 빌더 + 에디터 프리뷰 + 무결성 검증
   ui/
     ui_theme.gd                   다크 테마 + NanumGothic 한글 폰트
     hud.gd                        동적 크로스헤어·배율/비율 HUD·자막·힌트
-    menu.gd                       메인 메뉴·12스테이지 선택·설정·일시정지·클리어·엔딩 화면
-    touch_controls.gd             모바일 가상 스틱·우측 드래그 시점·액션 버튼
+    menu.gd                       메인 메뉴·본편/사용자 스테이지 선택·설정·일시정지·클리어·엔딩 화면
+    touch_controls.gd             모바일 플레이 가상 스틱·우측 드래그 시점·액션 버튼
+    editor_ui.gd                  창작모드 툴바·10칸 핫바·속성 인스펙터·파일/공유 모달·터치 에디터
 tests/
-  test_runner.gd                  Godot --headless 단위/통합 자동 테스트
+  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (218 checks)
 docs/
   legacy-2d/                      v0.1.0~v0.3.0 2D 버전 기록
   release-notes-v1.0.0.md         v1.0.0 릴리스 노트
+  release-notes-v1.1.0.md         v1.1.0 릴리스 노트
 ```
 
 ---
@@ -129,5 +145,5 @@ godot --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk
 
 ## 다운로드 · 라이선스
 
-- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.0.0-win64.exe` 또는 `PortalPuzzle-v1.0.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
+- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.1.0-win64.exe` 또는 `PortalPuzzle-v1.1.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
 - 외부 CC0/OFL 에셋 출처는 [`CREDITS.md`](CREDITS.md)를 참고하세요.

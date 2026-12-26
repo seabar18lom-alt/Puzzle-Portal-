@@ -7,7 +7,7 @@ config_version=5
 
 config/name="포탈 크기 퍼즐"
 config/description="1인칭 3D 포탈 크기 비율 퍼즐 — 파란/주황 포탈의 크기 비율로 스케일·질량·운동량을 변환하는 3D 테스트룸 퍼즐"
-config/version="1.0.0"
+config/version="1.1.0"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"

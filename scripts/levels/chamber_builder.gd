@@ -1,12 +1,15 @@
 class_name ChamberBuilder
 extends Node3D
-## LevelCatalog 정의를 실제 3D Godot 씬 트리(StaticBody3D, PBR 재질, 조명, 큐브, 발판, 게이트, 출구)로 빌드한다.
-## 또한 각 스테이지의 스폰·출구·콜리전·누락 노드를 자동 검증하는 check_integrity()를 제공한다.
+## LevelCatalog 및 창작모드(StageSerializer) 정의를 실제 3D Godot 씬 트리로 빌드한다.
+## - StaticBody3D 블록(회전·포탈 가능/금지·유리), PBR 재질, 조명, 큐브, 압력판, 개폐문, 출구, 고정 포탈
+## - editor_mode=true 시 큐브 물리 동결 + 스폰/출구/고정포탈 선택용 에디터 콜라이더(레이어 8) 생성
+## - validate_integrity()로 스폰·출구·바닥 콜리전·게이트 연결 자동 검증
 
 const CubeScript = preload("res://scripts/objects/grabbable_cube.gd")
 const PlateScript = preload("res://scripts/objects/pressure_plate.gd")
 const GateScript = preload("res://scripts/objects/door_gate.gd")
 const ExitScript = preload("res://scripts/objects/exit_trigger.gd")
+const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 
 signal plate_toggled(plate_id: String, active: bool)
 signal gate_toggled(gate_id: String, opened: bool)
@@ -21,6 +24,8 @@ var plates: Array[PressurePlate] = []
 var gates: Array[DoorGate] = []
 var portal_surfaces: Array[StaticBody3D] = []
 var solid_blocks: Array[StaticBody3D] = []
+var fixed_portals: Array[Dictionary] = []
+var is_editor_mode: bool = false
 
 var _mat_portalable: StandardMaterial3D
 var _mat_metal: StandardMaterial3D
@@ -75,8 +80,9 @@ func _init_materials() -> void:
 	_mat_glass.metallic = 0.1
 
 
-func build_stage(data: Dictionary, shadows_enabled := true) -> void:
+func build_stage(data: Dictionary, shadows_enabled := true, editor_mode := false) -> void:
 	clear_stage()
+	is_editor_mode = editor_mode
 	stage_data = data.duplicate(true)
 
 	var geo_root := Node3D.new()
@@ -97,7 +103,12 @@ func build_stage(data: Dictionary, shadows_enabled := true) -> void:
 	spawn_marker.name = "PlayerSpawn"
 	spawn_marker.position = stage_data.get("spawn", Vector3.ZERO)
 	spawn_marker.rotation_degrees.y = float(stage_data.get("spawn_yaw", 0.0))
+	var spawn_uid := str(stage_data.get("spawn_uid", ""))
+	if not spawn_uid.is_empty():
+		spawn_marker.set_meta("editor_uid", spawn_uid)
 	add_child(spawn_marker)
+	if editor_mode:
+		_attach_spawn_editor_visual(spawn_marker, spawn_uid)
 
 	# 출구 트리거
 	var exit_cfg: Dictionary = stage_data.get("exit", {})
@@ -109,11 +120,16 @@ func build_stage(data: Dictionary, shadows_enabled := true) -> void:
 		false,
 		bool(exit_cfg.get("ending", false))
 	)
+	var exit_uid := str(exit_cfg.get("uid", ""))
+	if not exit_uid.is_empty():
+		exit_node.set_meta("editor_uid", exit_uid)
 	exit_node.exit_reached.connect(func(): emit_signal("exit_reached"))
 	exit_node.exit_blocked.connect(func(r: String): emit_signal("exit_blocked", r))
 	add_child(exit_node)
+	if editor_mode and not exit_uid.is_empty():
+		_attach_editor_pick_box(exit_node, exit_uid, Vector3(2.2, 2.8, 2.2), Vector3(0.0, 1.4, 0.0))
 
-	# 큐브
+	# 오브젝트 루트 (큐브·발판·게이트·고정포탈)
 	var obj_root := Node3D.new()
 	obj_root.name = "Objects"
 	add_child(obj_root)
@@ -126,10 +142,14 @@ func build_stage(data: Dictionary, shadows_enabled := true) -> void:
 			float(c_cfg.get("scale", 1.0)),
 			float(c_cfg.get("base_mass", 10.0))
 		)
+		var c_uid := str(c_cfg.get("uid", ""))
+		if not c_uid.is_empty():
+			cube.set_meta("editor_uid", c_uid)
+		if editor_mode:
+			cube.freeze = true
 		obj_root.add_child(cube)
 		cubes.append(cube)
 
-	# 발판
 	for p_cfg in stage_data.get("plates", []):
 		var plate: PressurePlate = PlateScript.new()
 		plate.setup(
@@ -139,11 +159,16 @@ func build_stage(data: Dictionary, shadows_enabled := true) -> void:
 			p_cfg.get("size", Vector2(2.2, 2.2)),
 			bool(p_cfg.get("latched", false))
 		)
+		var p_uid := str(p_cfg.get("uid", ""))
+		if not p_uid.is_empty():
+			plate.set_meta("editor_uid", p_uid)
 		plate.activation_changed.connect(_on_plate_changed)
 		obj_root.add_child(plate)
+		if editor_mode and not p_uid.is_empty():
+			var psz: Vector2 = p_cfg.get("size", Vector2(2.2, 2.2))
+			_attach_editor_pick_box(plate, p_uid, Vector3(psz.x + 0.2, 0.55, psz.y + 0.2), Vector3(0.0, 0.25, 0.0))
 		plates.append(plate)
 
-	# 게이트
 	for g_cfg in stage_data.get("gates", []):
 		var gate: DoorGate = GateScript.new()
 		var req_raw: Array = g_cfg.get("plates", [])
@@ -157,9 +182,25 @@ func build_stage(data: Dictionary, shadows_enabled := true) -> void:
 			req_ids,
 			float(g_cfg.get("rot_y", 0.0))
 		)
+		var g_uid := str(g_cfg.get("uid", ""))
+		if not g_uid.is_empty():
+			gate.set_meta("editor_uid", g_uid)
 		gate.state_changed.connect(func(gid: String, op: bool): emit_signal("gate_toggled", gid, op))
 		obj_root.add_child(gate)
+		if not g_uid.is_empty():
+			var gb := gate.get_node_or_null("GateColliderBody")
+			if gb != null:
+				gb.set_meta("editor_uid", g_uid)
+		if editor_mode and not g_uid.is_empty():
+			_attach_editor_pick_box(gate, g_uid, g_cfg.get("size", Vector3(3.2, 3.6, 0.35)), Vector3.ZERO)
 		gates.append(gate)
+
+	# 사전 배치 고정 포탈 목록 저장 (에디터에서는 프리뷰 프레임 생성, 플레이 시 PortalManager가 실제 포탈 활성화)
+	for fp_cfg in stage_data.get("fixed_portals", []):
+		var fp: Dictionary = (fp_cfg as Dictionary).duplicate(true)
+		fixed_portals.append(fp)
+		if editor_mode:
+			_create_fixed_portal_editor_preview(obj_root, fp)
 
 	_build_lighting_and_signage(shadows_enabled)
 
@@ -167,17 +208,22 @@ func build_stage(data: Dictionary, shadows_enabled := true) -> void:
 func _create_block(idx: int, b: Dictionary) -> StaticBody3D:
 	var pos: Vector3 = b.get("pos", Vector3.ZERO)
 	var sz: Vector3 = b.get("size", Vector3(2.0, 2.0, 0.5))
+	var rot_y := float(b.get("rot_y", 0.0))
 	var is_portalable := bool(b.get("portalable", false))
 	var kind := str(b.get("kind", "wall"))
+	var uid := str(b.get("uid", ""))
 
 	var sb := StaticBody3D.new()
 	sb.name = "Block_%02d_%s" % [idx, kind]
 	sb.position = pos
+	sb.rotation_degrees.y = rot_y
 	sb.collision_layer = 1
 	sb.collision_mask = 0
 	sb.set_meta("portalable", is_portalable)
 	sb.set_meta("surface_size", sz)
 	sb.set_meta("kind", kind)
+	if not uid.is_empty():
+		sb.set_meta("editor_uid", uid)
 
 	var col := CollisionShape3D.new()
 	col.name = "Shape"
@@ -203,6 +249,93 @@ func _create_block(idx: int, b: Dictionary) -> StaticBody3D:
 		mesh.material_override = _mat_metal
 	sb.add_child(mesh)
 	return sb
+
+
+func _attach_editor_pick_box(parent_node: Node3D, uid: String, sz: Vector3, local_offset: Vector3) -> void:
+	var body := StaticBody3D.new()
+	body.name = "EditorPickBody"
+	body.collision_layer = 8
+	body.collision_mask = 0
+	body.position = local_offset
+	body.set_meta("editor_uid", uid)
+	var col := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = sz
+	col.shape = box
+	body.add_child(col)
+	parent_node.add_child(body)
+
+
+func _attach_spawn_editor_visual(marker: Marker3D, uid: String) -> void:
+	var vis := MeshInstance3D.new()
+	vis.name = "SpawnPreviewMesh"
+	var cap := CapsuleMesh.new()
+	cap.radius = 0.36
+	cap.height = 1.75
+	vis.mesh = cap
+	vis.position = Vector3(0.0, 0.9, 0.0)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.24, 0.78, 1.0, 0.55)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = Color("#3ec8ff")
+	mat.emission_energy_multiplier = 1.4
+	vis.material_override = mat
+	marker.add_child(vis)
+
+	var lbl := Label3D.new()
+	lbl.text = "스폰 포인트"
+	lbl.font_size = 34
+	lbl.pixel_size = 0.007
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.position = Vector3(0.0, 2.15, 0.0)
+	lbl.modulate = Color("#3ec8ff")
+	marker.add_child(lbl)
+
+	if not uid.is_empty():
+		_attach_editor_pick_box(marker, uid, Vector3(0.9, 1.85, 0.9), Vector3(0.0, 0.92, 0.0))
+
+
+func _create_fixed_portal_editor_preview(parent_node: Node3D, fp: Dictionary) -> void:
+	var col_name := str(fp.get("color", "blue"))
+	var accent := Color("#3ec8ff") if col_name == "blue" else Color("#ff9a3c")
+	var p_scale := float(fp.get("scale", 1.0))
+	var dim := PortalMathRef.portal_dimensions(p_scale)
+	var nrm: Vector3 = fp.get("normal", Vector3(0.0, 0.0, 1.0))
+	var basis := PortalMathRef.build_portal_basis(nrm, Vector3.UP)
+
+	var holder := Node3D.new()
+	holder.name = "FixedPortalPreview_" + col_name
+	holder.transform = Transform3D(basis, fp.get("pos", Vector3.ZERO))
+	var uid := str(fp.get("uid", ""))
+	if not uid.is_empty():
+		holder.set_meta("editor_uid", uid)
+
+	var mesh := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(dim.x, dim.y, 0.14)
+	mesh.mesh = box
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = accent * Color(1.0, 1.0, 1.0, 0.55)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = accent
+	mat.emission_energy_multiplier = 1.8
+	mesh.material_override = mat
+	holder.add_child(mesh)
+
+	var lbl := Label3D.new()
+	lbl.text = ("파랑 고정문 %.2fx" if col_name == "blue" else "주황 고정문 %.2fx") % p_scale
+	lbl.font_size = 34
+	lbl.pixel_size = 0.007
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.position = Vector3(0.0, dim.y * 0.5 + 0.35, 0.0)
+	lbl.modulate = accent
+	holder.add_child(lbl)
+
+	if not uid.is_empty():
+		_attach_editor_pick_box(holder, uid, Vector3(dim.x, dim.y, 0.35), Vector3.ZERO)
+	parent_node.add_child(holder)
 
 
 func _build_lighting_and_signage(shadows_enabled: bool) -> void:
@@ -231,7 +364,10 @@ func _build_lighting_and_signage(shadows_enabled: bool) -> void:
 	# 테스트룸 번호 현판
 	var sign_lbl := Label3D.new()
 	sign_lbl.name = "ChamberSign"
-	sign_lbl.text = "TEST CHAMBER %02d\n%s" % [int(stage_data.get("id", 1)), str(stage_data.get("title", ""))]
+	if bool(stage_data.get("is_custom", false)):
+		sign_lbl.text = "CUSTOM CHAMBER\n%s" % str(stage_data.get("title", "창작 테스트룸"))
+	else:
+		sign_lbl.text = "TEST CHAMBER %02d\n%s" % [int(stage_data.get("id", 1)), str(stage_data.get("title", ""))]
 	sign_lbl.font_size = 54
 	sign_lbl.pixel_size = 0.01
 	sign_lbl.modulate = Color("#3ec8ff")
@@ -262,6 +398,7 @@ func clear_stage() -> void:
 	gates.clear()
 	portal_surfaces.clear()
 	solid_blocks.clear()
+	fixed_portals.clear()
 	spawn_marker = null
 	exit_node = null
 	for ch in get_children():
@@ -278,7 +415,7 @@ func validate_integrity() -> Dictionary:
 		errors.append("ExitTrigger 노드 누락")
 	if solid_blocks.is_empty():
 		errors.append("3D 충돌 지오메트리 없음")
-	if portal_surfaces.is_empty():
+	if portal_surfaces.is_empty() and fixed_portals.is_empty():
 		errors.append("포탈 가능 표면(portalable) 없음")
 
 	var bounds: Vector3 = stage_data.get("room_bounds", Vector3(14.0, 7.0, 18.0))
@@ -299,7 +436,6 @@ func validate_integrity() -> Dictionary:
 		if not _has_floor_under(ep):
 			errors.append("출구 위치 아래 바닥 콜리전 누락: %s" % str(ep))
 
-	# 발판 ID 사전 구축 및 게이트 연결 검사
 	var plate_map := {}
 	for p in plates:
 		plate_map[p.plate_id] = p
@@ -315,7 +451,6 @@ func validate_integrity() -> Dictionary:
 		if not _has_floor_under(c.spawn_position):
 			errors.append("큐브 %s 스폰 아래 바닥 콜리전 누락" % c.cube_id)
 
-	# 스폰과 출구가 서로 다른 위치에 있는지 확인
 	if spawn_marker != null and exit_node != null:
 		if spawn_marker.position.distance_to(exit_node.position) < 2.5:
 			errors.append("스폰과 출구 거리가 너무 가까움")
@@ -329,15 +464,16 @@ func validate_integrity() -> Dictionary:
 		"cubes": cubes.size(),
 		"plates": plates.size(),
 		"gates": gates.size(),
+		"fixed_portals": fixed_portals.size(),
 	}
 
 
 func _has_floor_under(point: Vector3) -> bool:
 	for sb in solid_blocks:
 		var sz: Vector3 = sb.get_meta("surface_size", Vector3.ZERO)
-		var pos := sb.position
-		var top_y := pos.y + sz.y * 0.5
-		if absf(point.x - pos.x) <= sz.x * 0.5 + 0.05 and absf(point.z - pos.z) <= sz.z * 0.5 + 0.05:
-			if top_y <= point.y + 0.25 and top_y >= point.y - 2.2:
+		var local_pt := sb.transform.basis.transposed() * (point - sb.position)
+		var top_y := sz.y * 0.5
+		if absf(local_pt.x) <= sz.x * 0.5 + 0.05 and absf(local_pt.z) <= sz.z * 0.5 + 0.05:
+			if top_y <= local_pt.y + 0.25 and top_y >= local_pt.y - 2.2:
 				return true
 	return false

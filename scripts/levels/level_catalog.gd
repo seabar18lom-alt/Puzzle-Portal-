@@ -7,6 +7,7 @@ extends RefCounted
 ## 블럭 사전 형식:
 ##   {"pos": Vector3, "size": Vector3, "portalable": bool, "kind": "wall"|"floor"|"ceiling"|"glass"|"platform"}
 
+const CustomStoreRef = preload("res://scripts/editor/custom_stage_store.gd")
 const TOTAL_STAGES := 12
 
 
@@ -15,6 +16,30 @@ static func all_stages() -> Array[Dictionary]:
 	for id in range(1, TOTAL_STAGES + 1):
 		list.append(get_stage(id))
 	return list
+
+
+## res://levels/custom/*.json 에 추가된 번들 확장 스테이지 목록을 자동 로드한다.
+static func bundled_custom_stages() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for entry in CustomStoreRef.list_bundled_custom_stages():
+		out.append(entry["stage_data"])
+	return out
+
+
+## user://custom_stages/*.json 에 저장된 사용자 창작 스테이지 목록을 로드한다.
+static func user_custom_stages(user_dir: String = CustomStoreRef.DEFAULT_USER_DIR) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for entry in CustomStoreRef.list_user_stages(user_dir):
+		out.append(entry["stage_data"])
+	return out
+
+
+## 본편 12개 + res://levels/custom/ + 사용자 창작 스테이지 전체 목록.
+static func all_playable_stages(user_dir: String = CustomStoreRef.DEFAULT_USER_DIR) -> Array[Dictionary]:
+	var out := all_stages()
+	out.append_array(bundled_custom_stages())
+	out.append_array(user_custom_stages(user_dir))
+	return out
 
 
 static func get_stage(stage_id: int) -> Dictionary:
