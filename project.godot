@@ -1,5 +1,5 @@
 ; Engine configuration file.
-; 포탈 크기 퍼즐 (Portal Size Puzzle) v1.0.0 — 1인칭 3D 포탈 크기 퍼즐, Godot 4.7.2
+; 포탈 크기 퍼즐 (Portal Size Puzzle) v1.1.1 — 1인칭 3D 포탈 크기 퍼즐 + 창작모드 + 크래시 리포터, Godot 4.7.2
 
 config_version=5
 
@@ -7,7 +7,7 @@ config_version=5
 
 config/name="포탈 크기 퍼즐"
 config/description="1인칭 3D 포탈 크기 비율 퍼즐 — 파란/주황 포탈의 크기 비율로 스케일·질량·운동량을 변환하는 3D 테스트룸 퍼즐"
-config/version="1.1.0"
+config/version="1.1.1"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
@@ -15,6 +15,15 @@ config/use_custom_user_dir=true
 config/custom_user_dir_name="PortalSizePuzzle"
 boot_splash/show_image=false
 boot_splash/bg_color=Color(0.02, 0.03, 0.05, 1)
+
+[autoload]
+
+CrashReporter="*res://scripts/core/crash_reporter.gd"
+
+[debug]
+
+file_logging/enable_file_logging=true
+file_logging/max_log_files=5
 
 [display]
 
@@ -43,5 +52,6 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/canvas_textures/default_texture_filter=1
 environment/defaults/default_clear_color=Color(0.02, 0.03, 0.05, 1)
-anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d=0
+anti_aliasing/quality/msaa_3d.mobile=0
 textures/vram_compression/import_etc2_astc=true

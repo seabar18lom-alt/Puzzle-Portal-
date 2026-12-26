@@ -1,9 +1,8 @@
 class_name TouchControls
 extends Control
-## 모바일 터치 자동 감지 HUD 조작계.
-## - 좌측 이동 가상 스틱 (터치 드래그)
-## - 우측 빈 영역 드래그 시점 회전
-## - 포탈 발사(파랑/주황), 포탈 크기 전환, 점프, 집기/놓기, 리셋, 일시정지 버튼
+## 모바일 터치 자동 감지 HUD 조작계 (v1.1.1).
+## - 좌측 이동 가상 스틱 · 우측 드래그 시점 회전
+## - 파랑/주황 포탈, 크기 전환, Q 회수, F 집기/던지기, C 앉기 토글, Tab 기물 정보, X 스킬 트리, 점프, 리셋, 메뉴
 
 const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 
@@ -12,8 +11,13 @@ signal look_dragged(delta: Vector2)
 signal fire_blue_pressed()
 signal fire_orange_pressed()
 signal cycle_size_pressed()
+signal recall_pressed()
 signal jump_pressed()
 signal grab_pressed()
+signal throw_pressed()
+signal crouch_toggled()
+signal inspect_toggled()
+signal skill_tree_pressed()
 signal reset_pressed()
 signal pause_pressed()
 
@@ -25,6 +29,7 @@ var _stick_radius: float = 68.0
 var _stick_knob_pos: Vector2 = Vector2.ZERO
 var _scale_button: Button
 var _grab_button: Button
+var _crouch_button: Button
 var _buttons: Array[Button] = []
 
 
@@ -37,42 +42,61 @@ func _ready() -> void:
 
 
 func _build_buttons() -> void:
-	# 우측 하단 액션 버튼 클러스터
 	var right_box := Control.new()
 	right_box.name = "RightActionCluster"
 	right_box.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	right_box.offset_left = -310
-	right_box.offset_top = -255
-	right_box.offset_right = -18
-	right_box.offset_bottom = -18
+	right_box.offset_left = -350
+	right_box.offset_top = -310
+	right_box.offset_right = -14
+	right_box.offset_bottom = -84
 	right_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(right_box)
 
-	var btn_blue := _make_action_button("파랑", Rect2(10, 88, 92, 66), UiThemeRef.CYAN)
+	var btn_blue := _make_action_button("파랑", Rect2(10, 74, 84, 58), UiThemeRef.CYAN)
 	btn_blue.pressed.connect(func(): emit_signal("fire_blue_pressed"))
 	right_box.add_child(btn_blue)
 
-	var btn_orange := _make_action_button("주황", Rect2(114, 88, 92, 66), UiThemeRef.ORANGE)
+	var btn_orange := _make_action_button("주황", Rect2(102, 74, 84, 58), UiThemeRef.ORANGE)
 	btn_orange.pressed.connect(func(): emit_signal("fire_orange_pressed"))
 	right_box.add_child(btn_orange)
 
-	var btn_jump := _make_action_button("점프", Rect2(180, 166, 102, 64), UiThemeRef.MINT)
+	var btn_recall := _make_action_button("회수Q", Rect2(194, 74, 68, 58), UiThemeRef.RED)
+	btn_recall.pressed.connect(func(): emit_signal("recall_pressed"))
+	right_box.add_child(btn_recall)
+
+	var btn_jump := _make_action_button("점프", Rect2(268, 140, 62, 76), UiThemeRef.MINT)
 	btn_jump.pressed.connect(func(): emit_signal("jump_pressed"))
 	right_box.add_child(btn_jump)
 
-	_grab_button = _make_action_button("집기", Rect2(66, 166, 102, 64), UiThemeRef.INK)
+	_grab_button = _make_action_button("집기F", Rect2(102, 140, 78, 56), UiThemeRef.INK)
 	_grab_button.pressed.connect(func(): emit_signal("grab_pressed"))
 	right_box.add_child(_grab_button)
 
-	_scale_button = _make_action_button("크기 1.0x", Rect2(10, 10, 140, 58), Color("#ffd166"))
+	var btn_throw := _make_action_button("던짐", Rect2(186, 140, 76, 56), Color("#ffd166"))
+	btn_throw.pressed.connect(func(): emit_signal("throw_pressed"))
+	right_box.add_child(btn_throw)
+
+	_crouch_button = _make_action_button("앉기C", Rect2(10, 140, 84, 56), UiThemeRef.DIM)
+	_crouch_button.pressed.connect(func(): emit_signal("crouch_toggled"))
+	right_box.add_child(_crouch_button)
+
+	_scale_button = _make_action_button("크기 1.00x", Rect2(10, 8, 118, 54), Color("#ffd166"))
 	_scale_button.pressed.connect(func(): emit_signal("cycle_size_pressed"))
 	right_box.add_child(_scale_button)
 
-	var btn_reset := _make_action_button("리셋", Rect2(162, 10, 60, 58), UiThemeRef.RED)
+	var btn_info := _make_action_button("정보", Rect2(134, 8, 56, 54), UiThemeRef.CYAN)
+	btn_info.pressed.connect(func(): emit_signal("inspect_toggled"))
+	right_box.add_child(btn_info)
+
+	var btn_skill := _make_action_button("스킬", Rect2(196, 8, 56, 54), UiThemeRef.MINT)
+	btn_skill.pressed.connect(func(): emit_signal("skill_tree_pressed"))
+	right_box.add_child(btn_skill)
+
+	var btn_reset := _make_action_button("R", Rect2(258, 8, 34, 54), UiThemeRef.RED)
 	btn_reset.pressed.connect(func(): emit_signal("reset_pressed"))
 	right_box.add_child(btn_reset)
 
-	var btn_pause := _make_action_button("메뉴", Rect2(228, 10, 56, 58), UiThemeRef.DIM)
+	var btn_pause := _make_action_button("메뉴", Rect2(296, 8, 36, 54), UiThemeRef.DIM)
 	btn_pause.pressed.connect(func(): emit_signal("pause_pressed"))
 	right_box.add_child(btn_pause)
 
@@ -83,9 +107,9 @@ func _make_action_button(label_text: String, rect: Rect2, accent: Color) -> Butt
 	b.position = rect.position
 	b.size = rect.size
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", 16)
-	var normal := UiThemeRef.stylebox(Color(0.05, 0.08, 0.14, 0.72), accent, 16, 2)
-	var pressed := UiThemeRef.stylebox(accent * Color(0.5, 0.5, 0.5, 0.85), accent, 16, 2)
+	b.add_theme_font_size_override("font_size", 13)
+	var normal := UiThemeRef.stylebox(Color(0.05, 0.08, 0.14, 0.74), accent, 14, 2)
+	var pressed := UiThemeRef.stylebox(accent * Color(0.5, 0.5, 0.5, 0.85), accent, 14, 2)
 	b.add_theme_stylebox_override("normal", normal)
 	b.add_theme_stylebox_override("hover", normal)
 	b.add_theme_stylebox_override("pressed", pressed)
@@ -100,7 +124,12 @@ func set_portal_scale_label(portal_scale: float) -> void:
 
 func set_holding_state(holding: bool) -> void:
 	if _grab_button != null:
-		_grab_button.text = "놓기" if holding else "집기"
+		_grab_button.text = "놓기F" if holding else "집기F"
+
+
+func set_crouching_state(crouching: bool) -> void:
+	if _crouch_button != null:
+		_crouch_button.text = "일어남" if crouching else "앉기C"
 
 
 func _is_over_button(pos: Vector2) -> bool:
@@ -114,7 +143,7 @@ func _input(event: InputEvent) -> void:
 	if not visible:
 		return
 	var vp_size := get_viewport_rect().size
-	_stick_center = Vector2(maxf(120.0, vp_size.x * 0.12), vp_size.y - 135.0)
+	_stick_center = Vector2(maxf(120.0, vp_size.x * 0.12), vp_size.y - 165.0)
 
 	if event is InputEventScreenTouch:
 		var ev: InputEventScreenTouch = event
@@ -173,11 +202,26 @@ func simulate_button(action_name: String) -> bool:
 		"size":
 			emit_signal("cycle_size_pressed")
 			return true
+		"recall":
+			emit_signal("recall_pressed")
+			return true
 		"jump":
 			emit_signal("jump_pressed")
 			return true
 		"grab":
 			emit_signal("grab_pressed")
+			return true
+		"throw":
+			emit_signal("throw_pressed")
+			return true
+		"crouch":
+			emit_signal("crouch_toggled")
+			return true
+		"info":
+			emit_signal("inspect_toggled")
+			return true
+		"skill":
+			emit_signal("skill_tree_pressed")
 			return true
 		"reset":
 			emit_signal("reset_pressed")
@@ -193,7 +237,7 @@ func _draw() -> void:
 	if not visible:
 		return
 	var vp_size := get_viewport_rect().size
-	_stick_center = Vector2(maxf(120.0, vp_size.x * 0.12), vp_size.y - 135.0)
+	_stick_center = Vector2(maxf(120.0, vp_size.x * 0.12), vp_size.y - 165.0)
 	draw_circle(_stick_center, _stick_radius, Color(0.06, 0.10, 0.18, 0.48))
 	draw_arc(_stick_center, _stick_radius, 0.0, TAU, 36, Color(0.24, 0.78, 1.0, 0.72), 2.5)
 	draw_circle(_stick_center + _stick_knob_pos, 26.0, Color(0.24, 0.78, 1.0, 0.80))

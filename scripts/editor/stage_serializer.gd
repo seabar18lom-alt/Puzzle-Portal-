@@ -167,6 +167,7 @@ static func make_default_stage(title := "새 창작 테스트룸", stage_id := "
 		"author": "창작자",
 		"room_bounds": [24.0, 14.0, 24.0],
 		"start_scale": 1.0,
+		"inventory": [],
 		"items": items,
 	}
 
@@ -190,6 +191,8 @@ static func make_item(item_type: String, pos: Vector3, overrides: Dictionary = {
 		"required_mass": float(overrides.get("required_mass", 8.0)),
 		"linked_plates": _str_array(overrides.get("linked_plates", [])),
 		"base_mass": float(overrides.get("base_mass", 10.0)),
+		"shape": str(overrides.get("shape", "cube")),
+		"origin_kind": str(overrides.get("origin_kind", "world_prop")),
 		"portal_color": str(overrides.get("portal_color", "blue")),
 		"portal_scale": float(overrides.get("portal_scale", 1.0)),
 		"portal_normal": _vec3_to_arr(normal),
@@ -324,6 +327,8 @@ static func normalize_doc(raw: Dictionary) -> Dictionary:
 			"required_mass": float(it.get("required_mass", 8.0)),
 			"linked_plates": _str_array(it.get("linked_plates", [])),
 			"base_mass": float(it.get("base_mass", 10.0)),
+			"shape": str(it.get("shape", "cube")),
+			"origin_kind": str(it.get("origin_kind", "world_prop")),
 			"portal_color": str(it.get("portal_color", "blue")),
 			"portal_scale": float(it.get("portal_scale", 1.0)),
 			"portal_normal": arr_to_vec3(it.get("portal_normal", [0, 0, 1])),
@@ -331,6 +336,8 @@ static func normalize_doc(raw: Dictionary) -> Dictionary:
 			"max_scale": float(it.get("max_scale", 99.0)),
 		}))
 	var rb := arr_to_vec3(raw.get("room_bounds", [24.0, 14.0, 24.0]))
+	var inv_raw: Variant = raw.get("inventory", [])
+	var inv_arr: Array = inv_raw.duplicate(true) if inv_raw is Array else []
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"id": str(raw.get("id", "custom_stage")),
@@ -340,6 +347,7 @@ static func normalize_doc(raw: Dictionary) -> Dictionary:
 		"author": str(raw.get("author", "창작자")),
 		"room_bounds": _vec3_to_arr(rb),
 		"start_scale": float(raw.get("start_scale", 1.0)),
+		"inventory": inv_arr,
 		"items": norm_items,
 	}
 
@@ -401,6 +409,8 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 					"pos": pos,
 					"scale": float(it.get("scale", 1.0)),
 					"base_mass": float(it.get("base_mass", 10.0)),
+					"shape": str(it.get("shape", "cube")),
+					"origin_kind": str(it.get("origin_kind", "world_prop")),
 				})
 			"pressure_plate":
 				var pid := str(it.get("object_id", "")).strip_edges()
@@ -431,7 +441,6 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 				var nrm := arr_to_vec3(it.get("portal_normal", [0, 0, 1])).normalized()
 				if nrm.length_squared() < 0.5:
 					nrm = Vector3(0.0, 0.0, 1.0)
-				# rot_y 반영
 				if absf(rot_y) > 0.01 and absf(nrm.y) < 0.85:
 					nrm = (Basis(Vector3.UP, deg_to_rad(rot_y)) * Vector3(0.0, 0.0, 1.0)).normalized()
 				fixed_portals.append({
@@ -444,6 +453,7 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 				})
 
 	var cid_str := str(doc.get("id", "custom_stage"))
+	var inv_out: Array = doc.get("inventory", []).duplicate(true) if doc.get("inventory", []) is Array else []
 	return {
 		"id": 0,
 		"custom_id": cid_str,
@@ -460,6 +470,7 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 		"spawn_yaw": spawn_yaw,
 		"spawn_uid": spawn_uid,
 		"start_scale": float(doc.get("start_scale", 1.0)),
+		"inventory": inv_out,
 		"exit": exit_cfg,
 		"blocks": blocks,
 		"cubes": cubes,

@@ -19,6 +19,9 @@ const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
 const CustomStoreRef = preload("res://scripts/editor/custom_stage_store.gd")
 const CreativeEditorRef = preload("res://scripts/editor/creative_editor.gd")
+const CrashReporterScript = preload("res://scripts/core/crash_reporter.gd")
+const SkillTreeRef = preload("res://scripts/core/skill_tree.gd")
+const InventoryRef = preload("res://scripts/core/player_inventory.gd")
 
 var passed: int = 0
 var failed: int = 0
@@ -32,7 +35,10 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	await process_frame
-	print("=== 포탈 크기 퍼즐 v1.1.0 (1인칭 3D + 창작모드) — 헤드리스 자동 테스트 ===")
+	var global_cr := root.get_node_or_null("CrashReporter")
+	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
+		global_cr.dismiss_crash_notice()
+	print("=== 포탈 크기 퍼즐 v1.1.1 (1인칭 3D + 창작모드 + 크래시로거/개발자모드/LOD/무게불변) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -48,8 +54,15 @@ func _run_all() -> void:
 	_test_json_validation_rejections()
 	await _test_editor_test_play_and_return()
 	await _test_custom_stage_discovery_and_play()
+	await _test_crash_reporter_and_android_safe_mode()
+	await _test_dev_panel_debug_overlay_and_hot_reload()
+	await _test_portal_lod_recursion_and_scale_vision()
+	await _test_controls_skills_and_expanded_settings()
+	await _test_mass_invariance_recovery_heavy_portal_and_rolling()
 	_cleanup()
 	await process_frame
+	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
+		global_cr.mark_clean_shutdown("test_runner_done")
 	_report()
 
 
@@ -151,23 +164,23 @@ func _test_scale_ratio_and_physics_formulas() -> void:
 	check(absf(PortalMathRef.apply_scale_ratio(2.0, 0.5, 2.0) - PortalMathRef.MAX_ENTITY_SCALE) < 0.001, "최대 엔티티 스케일 상한 클램핑 (3.0x)")
 	check(absf(PortalMathRef.apply_scale_ratio(0.5, 2.0, 0.5) - PortalMathRef.MIN_ENTITY_SCALE) < 0.001, "최소 엔티티 스케일 하한 클램핑 (0.25x)")
 
-	# 플레이어 물리량 스케일 변환 (키·눈높이·질량 s^3·속도·점프력)
+	# 플레이어 물리량 스케일 변환 (키·눈높이·속도·점프력 연동 + v1.1.1 무게 불변)
 	var p_small := PortalMathRef.player_physics_for_scale(0.5)
 	var p_norm := PortalMathRef.player_physics_for_scale(1.0)
 	var p_big := PortalMathRef.player_physics_for_scale(2.0)
 	check(p_small["height"] < p_norm["height"] and p_norm["height"] < p_big["height"], "플레이어 키 단조 증가")
-	check(absf(float(p_big["mass"]) / float(p_norm["mass"]) - 8.0) < 0.01, "플레이어 2.0x 질량 = 8배 (s^3)")
-	check(absf(float(p_small["mass"]) / float(p_norm["mass"]) - 0.125) < 0.01, "플레이어 0.5x 질량 = 1/8배")
+	check(absf(float(p_big["mass"]) - float(p_norm["mass"])) < 0.01, "플레이어 2.0x 무게 불변 (70kg 유지)")
+	check(absf(float(p_small["mass"]) - float(p_norm["mass"])) < 0.01, "플레이어 0.5x 무게 불변 (70kg 유지)")
 	check(p_small["move_speed"] < p_norm["move_speed"] and p_norm["move_speed"] < p_big["move_speed"], "이동속도 배율 연동")
 	check(p_small["jump_velocity"] < p_norm["jump_velocity"] and p_norm["jump_velocity"] < p_big["jump_velocity"], "점프력 배율 연동")
 
-	# 큐브 물리량 스케일 변환
+	# 큐브 물리량 스케일 변환 (크기 변환 + 무게 불변)
 	var c_small := PortalMathRef.cube_physics_for_scale(0.5, 10.0)
 	var c_norm := PortalMathRef.cube_physics_for_scale(1.0, 10.0)
 	var c_big := PortalMathRef.cube_physics_for_scale(2.0, 10.0)
-	check(absf(float(c_small["mass"]) - 1.25) < 0.01, "큐브 0.5x 질량 = 1.25kg")
-	check(absf(float(c_norm["mass"]) - 10.0) < 0.01, "큐브 1.0x 질량 = 10.0kg")
-	check(absf(float(c_big["mass"]) - 80.0) < 0.01, "큐브 2.0x 질량 = 80.0kg")
+	check(absf(float(c_small["mass"]) - 10.0) < 0.01, "큐브 0.5x 무게 불변 = 10.0kg")
+	check(absf(float(c_norm["mass"]) - 10.0) < 0.01, "큐브 1.0x 무게 불변 = 10.0kg")
+	check(absf(float(c_big["mass"]) - 10.0) < 0.01, "큐브 2.0x 무게 불변 = 10.0kg")
 
 	# 몸집 통과 가능 판정
 	check(PortalMathRef.can_entity_fit_portal(1.0, 1.0), "1.0x 몸집은 1.0x 포탈 통과 가능")
@@ -287,13 +300,13 @@ func _test_live_3d_portal_placement_and_teleport() -> void:
 	check(did_tp2 and absf(player.entity_scale - 1.0) < 0.01, "플레이어 역통과 시 1.0x 스케일 복원")
 
 
-# ── 5. 큐브 확대 → 중량 발판 → 보안 게이트 연동 통합 ──────────────────
+# ── 5. 중량 기물 포탈 이동(무게 불변) → 중량 발판 → 보안 게이트 연동 ────
 
 func _test_cube_scale_plate_gate_chain() -> void:
-	section("5. 큐브 크기 확대 → 중량 발판 → 게이트 개방 연동")
+	section("5. 중량 기물 포탈 이동(무게 불변) → 중량 발판 → 게이트 개방 연동")
 
 	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
-	chamber.build_stage(LevelCatalogRef.get_stage(6), false) # 45kg 발판 + 10kg 큐브 + 게이트
+	chamber.build_stage(LevelCatalogRef.get_stage(6), false) # 45kg 발판 + 50kg 중량 기물 + 게이트
 	var pm: PortalManager = _spawn(PortalManagerRef.new())
 	await process_frame
 
@@ -303,23 +316,24 @@ func _test_cube_scale_plate_gate_chain() -> void:
 	var gate: DoorGate = chamber.gates[0]
 	check(not gate.is_open, "초기 상태에서 보안 게이트 닫힘")
 
-	# 1.0x 큐브(10kg)는 45kg 발판을 열지 못함
-	plate._on_body_entered(cube)
-	check(not plate.is_active and not gate.is_open, "10kg 큐브(1.0x)로는 45kg 중량 발판 미작동")
-	plate._on_body_exited(cube)
+	# 가벼운 경량 아이템(0.3kg)은 45kg 발판을 열지 못함
+	var light_prop := chamber.spawn_dynamic_prop({"id": "light_check", "pos": Vector3(0, 1, 0), "mass": 0.3, "scale": 0.35})
+	plate._on_body_entered(light_prop)
+	check(not plate.is_active and not gate.is_open, "경량 아이템(0.3kg)으로는 45kg 중량 발판 미작동")
+	plate._on_body_exited(light_prop)
 
-	# 포탈 1.0x → 2.0x 통과로 큐브를 2.0x(80kg)로 확대
+	# 포탈 1.0x → 0.5x 축소 통과해도 50kg 중량 기물은 무게 불변(50kg) 유지
 	var s0: StaticBody3D = chamber.portal_surfaces[0]
 	var s1: StaticBody3D = chamber.portal_surfaces[1]
 	pm.try_place_from_hit({"collider": s0, "position": s0.global_position + Vector3(0.15, 0, 0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
-	pm.try_place_from_hit({"collider": s1, "position": s1.global_position - Vector3(0.15, 0, 0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 2.0)
+	pm.try_place_from_hit({"collider": s1, "position": s1.global_position - Vector3(0.15, 0, 0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
 	var tp_ok := pm.blue_portal.teleport_body_now(cube)
-	check(tp_ok and absf(cube.cube_scale - 2.0) < 0.01, "큐브 포탈 통과 후 2.0x 확대")
-	check(absf(cube.mass - 80.0) < 0.1, "확대된 큐브 질량 80kg 적용", "got=%.1f" % cube.mass)
+	check(tp_ok and absf(cube.cube_scale - 0.5) < 0.01, "중량 기물 포탈 통과 후 0.5x 축소")
+	check(absf(cube.mass - 50.0) < 0.1, "축소 후에도 무게 불변 50kg 유지", "got=%.1f" % cube.mass)
 
-	# 80kg 큐브를 45kg 발판에 올리면 게이트 개방
+	# 50kg 기물을 45kg 발판에 올리면 게이트 개방
 	plate._on_body_entered(cube)
-	check(plate.is_active and gate.is_open, "80kg 큐브로 45kg 발판 활성화 및 보안 게이트 개방")
+	check(plate.is_active and gate.is_open, "50kg 중량 기물로 45kg 발판 활성화 및 보안 게이트 개방")
 
 	# 출구 크기 제한 검증 (스테이지 5 출구: min_scale 1.4)
 	var exit_n: ExitTrigger = _spawn(ExitRef.new())
@@ -831,5 +845,402 @@ func _test_custom_stage_discovery_and_play() -> void:
 	_spawn(game2)
 	await process_frame
 	check(bool(game2.records["custom"]["custom_auto_room"]["cleared"]), "디스크에서 사용자 스테이지 클리어 기록 복원")
+
+
+# ── 16. 크래시 로거 & Android 안전 모드 기본값 [A] ────────────────────
+
+func _test_crash_reporter_and_android_safe_mode() -> void:
+	section("16. 크래시 로거 (브레드크럼·lock 감지·오탐 없음) & Android 안전 모드")
+
+	var cdir := "user://t_v111_crash_logs"
+	var gdir := "user://t_v111_godot_logs"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(cdir))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(gdir))
+	_clean_dir(cdir)
+	_clean_dir(gdir)
+
+	# 가짜 Godot 엔진 로그 작성
+	var gf := FileAccess.open(gdir.path_join("godot.log"), FileAccess.WRITE)
+	gf.store_string("Godot Engine v4.7.2\nERROR: Test simulated GPU driver timeout at /home/alice/secret\n")
+	gf.close()
+
+	# 세션 1: 시작 → 브레드크럼 즉시 flush → 비정상 종료 시뮬레이션 (mark_clean_shutdown 미호출)
+	var cr1: Node = CrashReporterScript.new()
+	cr1.auto_initialize = false
+	_spawn(cr1)
+	var init1: Dictionary = cr1.initialize_session(cdir, gdir)
+	check(not bool(init1["crash_detected"]), "최초 실행 시 크래시 오탐 없음")
+	check(FileAccess.file_exists(cdir.path_join("running.lock")), "세션 시작 시 running.lock 생성")
+	cr1.record_breadcrumb("STAGE_ENTER", {"stage": "stage_05", "mode": "PLAYING", "portal_render": "fallback_shader"})
+	var slog := FileAccess.get_file_as_string(cdir.path_join("session.log"))
+	check(slog.find("STAGE_ENTER") >= 0 and slog.find("stage=stage_05") >= 0 and slog.find("portal=fallback_shader") >= 0, "브레드크럼이 session.log에 즉시 flush 기록됨")
+
+	# 세션 2: running.lock 잔존 상태에서 시작 → 비정상 종료 감지 + last_crash.txt 생성
+	var cr2: Node = CrashReporterScript.new()
+	cr2.auto_initialize = false
+	_spawn(cr2)
+	var init2: Dictionary = cr2.initialize_session(cdir, gdir)
+	check(bool(init2["crash_detected"]), "running.lock 잔존 시 비정상 종료 자동 감지")
+	check(FileAccess.file_exists(cdir.path_join("last_crash.txt")), "last_crash.txt 자동 생성")
+	var last_txt := FileAccess.get_file_as_string(cdir.path_join("last_crash.txt"))
+	check(last_txt.find("STAGE_ENTER") >= 0 and last_txt.find("GPU driver timeout") >= 0, "last_crash.txt에 직전 브레드크럼과 Godot 에러 로그 묶음 보존")
+	check(last_txt.find("/home/alice") < 0 and last_txt.find("/home/<user>") >= 0, "공개 로그 공유 시 사용자 홈 경로 마스킹(개인정보 차단)")
+
+	var issue_url: String = cr2.build_github_issue_url()
+	check(issue_url.begins_with("https://github.com/seabar18lom-alt/Puzzle-Portal-/issues/new?title="), "토큰 없는 GitHub 이슈 프리필 URL 생성")
+	check(issue_url.find("ghp_") < 0 and issue_url.find("token=") < 0, "이슈 URL에 토큰/비밀정보 없음")
+
+	# 정상 종료 시 lock 삭제 → 세션 3에서 오탐 없음 확인
+	cr2.mark_clean_shutdown("unit_test_ok")
+	check(not FileAccess.file_exists(cdir.path_join("running.lock")), "정상 종료 시 running.lock 삭제")
+	var cr3: Node = CrashReporterScript.new()
+	cr3.auto_initialize = false
+	_spawn(cr3)
+	var init3: Dictionary = cr3.initialize_session(cdir, gdir)
+	check(not bool(init3["crash_detected"]), "정상 종료 후 재시작 시 오탐 없음")
+	cr3.mark_clean_shutdown("cleanup")
+
+	# Android 첫 실행 안전 모드 기본값 확인
+	var android_cfg_path := "user://t_v111_android_default.cfg"
+	_fresh_file(android_cfg_path)
+	var st_android: GameSettings = SettingsRef.new(android_cfg_path, true)
+	var st_desktop: GameSettings = SettingsRef.new(android_cfg_path, false)
+	check(not st_android.portal_subviewport_enabled, "Android 첫 실행 기본값 = 안전 모드(SubViewport 끄기)")
+	check(st_desktop.portal_subviewport_enabled, "데스크톱 기본값 = SubViewport 켜기")
+	check(int(ProjectSettings.get_setting("rendering/anti_aliasing/quality/msaa_3d", 2)) == 0, "project.godot MSAA 3D = 0 안정화 설정")
+	check(bool(ProjectSettings.get_setting("debug/file_logging/enable_file_logging", false)), "project.godot 파일 로깅 활성화")
+
+	# 크래시 감지 상태에서 앱 시작 시 CrashDialog 자동 표시 + 안전 모드 버튼 동작
+	var cr_pop: Node = CrashReporterScript.new()
+	cr_pop.auto_initialize = false
+	_spawn(cr_pop)
+	var lf := FileAccess.open(cdir.path_join("running.lock"), FileAccess.WRITE)
+	lf.store_string("started_utc=2026-12-26T00:00:00Z\n")
+	lf.close()
+	cr_pop.initialize_session(cdir, gdir)
+	var sp := "user://t_v111_pop_settings.cfg"
+	var rp := "user://t_v111_pop_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var g_pop: Node = load("res://main.tscn").instantiate()
+	g_pop.settings_path = sp
+	g_pop.records_path = rp
+	g_pop.crash_reporter_override = cr_pop
+	_spawn(g_pop)
+	await process_frame
+	check(g_pop.crash_dialog.visible and g_pop.crash_dialog.is_crash_popup, "비정상 종료 감지 시 앱 시작 직후 크래시 팝업 자동 표시")
+	g_pop.enable_safe_mode()
+	check(not g_pop.settings.portal_subviewport_enabled and g_pop.settings.quality == "low", "안전 모드 시작 시 SubViewport 비활성화 및 설정 저장")
+	cr_pop.mark_clean_shutdown("test_done")
+
+
+# ── 17. PC 개발자 패널(F1) · F3 디버그 · F5 핫리로드 · 상호작용 체인 [B] ─
+
+func _test_dev_panel_debug_overlay_and_hot_reload() -> void:
+	section("17. PC 개발자 패널(F1) · F3 디버그 · F5 핫리로드 · 상호작용 진단")
+
+	var sp := "user://t_v111_dev_settings.cfg"
+	var rp := "user://t_v111_dev_records.cfg"
+	var udir := "user://t_v111_dev_stages"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	CustomStoreRef.ensure_dir(udir)
+	_clean_dir(udir)
+
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	game.user_stages_dir = udir
+	_spawn(game)
+	await process_frame
+	game.start_stage(3)
+	await process_frame
+
+	check(not game.dev_panel.is_open, "F1 개발자 패널 기본 OFF 상태")
+	check(game.toggle_dev_panel() and game.dev_panel.is_open, "F1 개발자 패널 열기 성공")
+	check(not game.player.controls_enabled, "F1 개발자 패널 열림 시 게임 입력 자동 잠금")
+
+	# 기믹 탭 PALETTE 동적 버튼 수 == StageSerializer.PALETTE.size()
+	game.dev_panel.show_tab("gimmick")
+	await process_frame
+	check(game.dev_panel.spawned_palette_button_types.size() == SerializerRef.PALETTE.size(), "기믹 탭 동적 스폰 버튼 수 == StageSerializer.PALETTE (%d종 일치)" % SerializerRef.PALETTE.size())
+
+	# 개발자 패널 플레이어 액션 (노클립, 무적, 배율)
+	game.dev_panel.emit_signal("toggle_noclip", true)
+	game.dev_panel.emit_signal("toggle_god_mode", true)
+	game.dev_panel.emit_signal("set_player_scale", 2.0)
+	check(game.player.noclip_enabled and game.player.god_mode and absf(game.player.entity_scale - 2.0) < 0.01, "개발자 패널 노클립·무적·2.0x 배율 즉시 적용")
+
+	# 상호작용 체인 진단 (정상 연결 OK + 끊긴 압력판 ID 연결 시 경고 감지)
+	var diag_ok: Dictionary = game.chamber.diagnose_interactions()
+	check(bool(diag_ok["ok"]) and int(diag_ok["gates"]) == 1, "스테이지 3 정상 압력판↔개폐문 상호작용 체인 통과")
+	game.dev_panel.emit_signal("update_gate_links", "g1", ["missing_plate_99"])
+	var diag_broken: Dictionary = game.chamber.diagnose_interactions()
+	check(not bool(diag_broken["ok"]) and (diag_broken["warnings"] as Array).size() >= 1, "끊긴 압력판 ID 연결 시 경고 자동 감지")
+
+	# 패널 닫기 시 게임 입력 복구
+	game.set_dev_panel_open(false)
+	check(game.player.controls_enabled, "F1 개발자 패널 닫힘 시 게임 입력 복구")
+
+	# F3 디버그 오버레이 토글
+	game.debug_overlay_toggled = true
+	game.debug_overlay.visible = true
+	await process_frame
+	check(game.debug_overlay.visible, "F3 디버그 오버레이 표시 확인")
+
+	# F5 JSON 핫리로드 검증
+	var doc := SerializerRef.make_default_stage("핫리로드 원본", "custom_hotreload")
+	var sv := CustomStoreRef.save_stage(doc, "hot.json", udir)
+	var loaded_sdata := SerializerRef.to_chamber_stage_data(doc, str(sv["path"]), "user")
+	game.start_custom_stage(loaded_sdata)
+	await process_frame
+	check(str(game.current_stage_data["title"]) == "핫리로드 원본", "커스텀 스테이지 초기 타이틀 확인")
+	doc["title"] = "핫리로드 변경됨"
+	CustomStoreRef.save_stage(doc, "hot.json", udir)
+	check(game.hot_reload_current_json() and str(game.current_stage_data["title"]) == "핫리로드 변경됨", "F5 JSON 핫리로드로 변경된 스테이지 즉시 반영")
+
+
+# ── 18. 포탈 LOD 7m 전환 · 재귀 깊이 1 · 배율 카메라 near clip [C] ────
+
+func _test_portal_lod_recursion_and_scale_vision() -> void:
+	section("18. 포탈 LOD(7m) · 재귀 깊이 1 제한 · 배율 시야 near clip 및 최소 해상도")
+
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+	pm.apply_render_config(true, Vector2i(384, 576), 7.0, 0.5, true)
+	pm.blue_portal.place(Vector3(0, 2, -5), Basis.IDENTITY, 2.0)
+	pm.orange_portal.place(Vector3(10, 2, -5), Basis.IDENTITY, 0.25)
+
+	check(PortalNodeRef.MAX_RECURSION_DEPTH == 1 and PortalMathRef.MAX_RECURSION_DEPTH == 1, "포탈 렌더 재귀 깊이 1 제한")
+
+	# 거리 > 7m (12m): 볼텍스 닫힘 유지
+	var lod_far := pm.blue_portal.evaluate_lod(Vector3(0, 2, 7.0), true, false, 0.5, false)
+	check(str(lod_far["state"]) == "closed_vortex" and float(lod_far["progress"]) <= 0.01, "임계 거리(7m) 밖(12m)에서 발광 볼텍스 닫힘 상태")
+
+	# 거리 <= 7m (4m) 진입: 0.2초 경과 시 열림 중(opening) → 0.4초 경과 시 완전 개방(open_subviewport)
+	var lod_mid := pm.blue_portal.evaluate_lod(Vector3(0, 2, -1.0), true, false, 0.2, false)
+	check(str(lod_mid["state"]) == "opening" and float(lod_mid["progress"]) > 0.35 and float(lod_mid["progress"]) < 0.75, "7m 진입 후 0.2초 시점 0.4초 열림 연출 진행")
+	var lod_open := pm.blue_portal.evaluate_lod(Vector3(0, 2, -1.0), true, false, 0.3, false)
+	check(str(lod_open["state"]) == "open_subviewport" and float(lod_open["progress"]) >= 0.99, "7m 진입 0.4초 완료 후 SubViewport LOD 활성 상태 도달")
+
+	# 벽 뒤(occluded=true) 또는 프러스텀 밖 → 다시 닫힘
+	var lod_occ := pm.blue_portal.evaluate_lod(Vector3(0, 2, -1.0), true, true, 0.5, false)
+	check(str(lod_occ["state"]) == "closed_vortex", "벽 뒤 가림(occluded) 시 발광 볼텍스로 다시 닫힘")
+
+	# 큰 문(2.0x) → 작은 문(0.25x) 배율 시야 보정 (near clip 축소 + 최소 이격 + 최소 해상도 256 이상)
+	var viewer_xf := Transform3D(Basis.IDENTITY, Vector3(0, 2, -4.6))
+	var cam_params := PortalMathRef.compute_portal_camera_params(
+		viewer_xf,
+		pm.blue_portal.global_transform,
+		pm.orange_portal.global_transform,
+		2.0,
+		0.25,
+		Vector2i(1280, 720),
+		0.25
+	)
+	check(float(cam_params["near_clip"]) <= 0.03 and float(cam_params["near_clip"]) >= 0.01, "작은 출구(0.25x) near clip 안전 축소 보정", "near=%.4f" % float(cam_params["near_clip"]))
+	check(float(cam_params["min_clearance"]) >= 0.015, "출구 벽 뚫림 방지 최소 이격 거리 보장")
+	var vp_sz: Vector2i = cam_params["viewport_size"]
+	check(vp_sz.x >= 256 and vp_sz.y >= 256, "작은 출구(0.1x~0.5x) 최소 뷰포트 해상도 256px 이상 보장", "size=%s" % str(vp_sz))
+
+
+# ── 19. 1인칭 연출·E/Q/F/C/Shift/Tab/X 스킬·확장 설정 [D] ──────────────
+
+func _test_controls_skills_and_expanded_settings() -> void:
+	section("19. 뷰모델 제거 · E/Q/F/C/Shift/Tab/X 스킬트리 · 확장 설정 저장/복원")
+
+	var sp := "user://t_v111_ctrl_settings.cfg"
+	var rp := "user://t_v111_ctrl_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	await process_frame
+	game.start_stage(4)
+	await process_frame
+
+	# 1. 뷰모델(손·팔·발사기) 없음 확인
+	check(game.player.camera.get_node_or_null("PortalEmitterView") == null, "1인칭 손·팔·발사기 뷰모델 제거 확인")
+
+	# 2. E 포탈 설치 스킬 (0.3초 준비 + 배율 슬라이더 0.5~2.0 + 취소)
+	check(game.begin_portal_skill(PortalNodeRef.PortalColor.BLUE) and game.portal_skill_active, "E 포탈 설치 스킬 진입 성공")
+	check(game.hud.placement_panel.visible, "E 포탈 설치 준비 UI(배율 막대·크기·색상) 표시")
+	var adj: float = float(game.adjust_portal_skill_scale(0.5))
+	check(absf(adj - 1.5) < 0.01, "E 설치 준비 중 배율 드래그 1.50x 조절")
+	game.cancel_portal_skill()
+	check(not game.portal_skill_active and not game.hud.placement_panel.visible, "우클릭/Esc 취소 시 포탈 설치 준비 종료")
+
+	# 3. Q 포탈 회수 스킬 (없을 때 거부 → 설치 후 안전 회수)
+	var empty_q: Dictionary = game.trigger_portal_recall()
+	check(not bool(empty_q["ok"]), "설치된 포탈 없을 때 Q 회수 안전 거절")
+	var s0: StaticBody3D = game.chamber.portal_surfaces[0]
+	game.portal_mgr.try_place_from_hit({"collider": s0, "position": s0.global_position + Vector3(0.15, 0, 0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var ok_q: Dictionary = game.trigger_portal_recall()
+	check(bool(ok_q["ok"]) and not game.portal_mgr.blue_portal.is_placed, "Q 포탈 회수 스킬로 설치된 포탈 안전 회수")
+
+	# 4. C 앉기/웅크리기 + 천장 막힘 시 일어나기 보류
+	var stand_h: float = game.player.get_current_height()
+	game.player.set_crouch_desired(true)
+	check(game.player.is_crouching and game.player.get_current_height() < stand_h * 0.7, "C 앉기 시 충돌/눈높이 축소")
+	# 플레이어 머리 바로 위(y=1.25m)에 낮은 천장 블록 배치 → 일어서기 보류 확인
+	var low_ceil := StaticBody3D.new()
+	low_ceil.collision_layer = 1
+	low_ceil.position = game.player.global_position + Vector3(0, 1.35, 0)
+	var lc_col := CollisionShape3D.new()
+	var lc_box := BoxShape3D.new()
+	lc_box.size = Vector3(3.0, 0.2, 3.0)
+	lc_col.shape = lc_box
+	low_ceil.add_child(lc_col)
+	game.chamber.add_child(low_ceil)
+	await physics_frame
+	game.player.set_crouch_desired(false)
+	check(game.player.is_crouching, "천장 막힘 시 C 일어서기 보류 유지")
+	low_ceil.queue_free()
+	await physics_frame
+	await physics_frame
+	check(game.player.try_stand_up() and not game.player.is_crouching, "천장 장애물 제거 후 정상 기립")
+
+	# 5. Shift 달리기 홀드/토글 모드
+	game.player.sprint_mode = "toggle"
+	game.player.handle_sprint_press()
+	game.player.virtual_move = Vector2(0, -1)
+	await physics_frame
+	check(game.player.is_sprinting, "Shift 달리기 토글 모드 작동")
+	game.player.handle_sprint_press()
+	await physics_frame
+	check(not game.player.is_sprinting, "Shift 재입력으로 달리기 토글 해제")
+	game.player.virtual_move = Vector2.ZERO
+
+	# 6. Tab 기물 정보 + 비율 실루엣
+	game.set_inspect_active(true)
+	check(game.inspect_active and game.hud.inspect_panel.visible, "Tab 꾹 누르기 시 기물 정보·실루엣 패널 표시")
+	game.set_inspect_active(false)
+	check(not game.hud.inspect_panel.visible, "Tab 떼면 기물 정보 패널 닫힘")
+
+	# 7. X 스킬 트리 열기/닫기 + 호버 툴팁 + 단계적 해금
+	game.set_skill_tree_open(true)
+	check(game.skill_tree_open and game.hud.skill_panel.visible and not game.player.controls_enabled, "X 스킬 트리 열기 및 입력 잠금")
+	game.hud._on_skill_hover("portal_recall")
+	check(game.hud.skill_tooltip_label.text.find("Q") >= 0 and game.hud.skill_tooltip_label.text.find("조건") >= 0, "스킬 노드 호버 시 설명·키·해금 조건 툴팁 표시")
+	game.set_skill_tree_open(false)
+	var st_prog := SkillTreeRef.new()
+	st_prog.reset_to_stage(1)
+	check(st_prog.is_unlocked("portal_transit") and not st_prog.is_unlocked("scale_shift"), "테스트룸 01 시작 시 기본 위상 통과만 해금")
+	st_prog.sync_for_stage(4)
+	check(st_prog.is_unlocked("scale_shift"), "테스트룸 04 진입 시 배율 변조 단계적 해금")
+
+	# 8. 확장 설정 (FOV 60~120, 감마 0.5~2.0, 감도 0.1~5.0, 그래픽 프리셋, 키 충돌 경고, 저장/복원)
+	game.settings.fov = 102.0
+	game.settings.gamma = 1.45
+	game.settings.mouse_sensitivity = 2.4
+	game.settings.touch_sensitivity = 3.1
+	game.settings.look_smoothing = true
+	game.settings.sprint_mode = "toggle"
+	game.settings.apply_quality_preset("medium")
+	game.settings.portal_res_scale = 0.25
+	game.settings.portal_lod_distance = 11.0
+	game.settings.set_binding("jump", KEY_E) # interact(E)와 의도적 충돌
+	check(not game.settings.last_binding_warning.is_empty(), "조작키 리바인딩 시 키 충돌 경고 생성")
+	game.settings.save_to_disk()
+	game._apply_settings_to_scene()
+	check(absf(game.player.camera.fov - 102.0) < 0.01 and absf(game.portal_mgr.blue_portal.synced_fov - 102.0) < 0.01, "FOV 102° 메인 카메라 및 포탈 SubViewport 동기화")
+	check(absf(game.world_env.environment.adjustment_brightness - 1.45) < 0.01, "감마(밝기) 1.45 환경 동기화")
+
+	var reloaded_st: GameSettings = SettingsRef.new(sp)
+	check(absf(reloaded_st.fov - 102.0) < 0.01 and absf(reloaded_st.gamma - 1.45) < 0.01 and absf(reloaded_st.mouse_sensitivity - 2.4) < 0.01, "FOV·감마·감도 디스크 저장 및 복원")
+	check(reloaded_st.look_smoothing and reloaded_st.sprint_mode == "toggle" and absf(reloaded_st.portal_lod_distance - 11.0) < 0.01, "스무딩·달리기 토글·LOD 거리 저장 및 복원")
+	reloaded_st.reset_all_defaults(false)
+	check(absf(reloaded_st.fov - 75.0) < 0.01 and absf(reloaded_st.gamma - 1.0) < 0.01 and reloaded_st.key_for("jump") == KEY_SPACE, "전체 설정 기본값 복원")
+
+
+# ── 20. 무게 불변 · 원래 크기 회수 · 큰 기물 포탈 이동 · 큐브 vs 구 굴림 [E] ─
+
+func _test_mass_invariance_recovery_heavy_portal_and_rolling() -> void:
+	section("20. 무게 불변 · 원래 크기 회수 · 큰 기물 포탈 이동 · 투척 및 큐브 vs 구 굴림")
+
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(6), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+
+	# 1. 스테이지 지급 경량 아이템(0.25kg, original_scale 0.35) → 포탈로 확대해도 무게 0.25kg 불변, 확대 중 회수 불가 → 원래 크기 축소 시 회수 가능
+	var inv_prop := chamber.spawn_dynamic_prop({
+		"id": "inv_light_1",
+		"name": "청록 경량 블록",
+		"pos": Vector3(0, 1.0, 2.0),
+		"mass": 0.25,
+		"original_scale": 0.35,
+		"scale": 0.35,
+		"shape": "cube",
+		"origin_kind": "inventory_item",
+	})
+	await process_frame
+	check(absf(inv_prop.mass - 0.25) < 0.001 and inv_prop.can_grab() and inv_prop.can_recover_to_inventory(), "경량 인벤토리 아이템(0.25kg) 초기 회수·집기 가능")
+
+	var s0: StaticBody3D = chamber.portal_surfaces[0]
+	var s1: StaticBody3D = chamber.portal_surfaces[1]
+	pm.try_place_from_hit({"collider": s0, "position": s0.global_position + Vector3(0.15, 0, 0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	pm.try_place_from_hit({"collider": s1, "position": s1.global_position - Vector3(0.15, 0, 0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 2.0)
+
+	# 던진 작은 사물이 포탈 통과 → 커진 채 날아가며 무게는 0.25kg 불변
+	inv_prop.apply_throw(Vector3(-9.0, 1.0, 0.0))
+	var tp_inv := pm.blue_portal.teleport_body_now(inv_prop)
+	check(tp_inv and inv_prop.cube_scale > 1.2, "던진 경량 사물 포탈 통과 후 확대(%.2fx)" % inv_prop.cube_scale)
+	check(absf(inv_prop.mass - 0.25) < 0.001, "확대 후에도 경량 아이템 무게 0.25kg 불변")
+	check(inv_prop.linear_velocity.length() > 7.0, "포탈 통과 후 투척 운동 에너지 유지 비행")
+	check(not inv_prop.can_recover_to_inventory(), "확대 상태에서는 인벤토리 회수 불가")
+
+	# 원래 크기로 다시 축소하면 회수 가능
+	inv_prop.set_cube_scale(0.35)
+	check(inv_prop.can_recover_to_inventory(), "원래 크기(0.35x)로 축소 시 인벤토리 회수 가능")
+
+	# 2. 원래 큰 기물(바위/철제 120kg): 0.35x로 줄여도 회수·밀기·들기 불가, 하지만 바닥/측면 포탈 낙하 이동은 가능 + 무게 120kg 불변
+	var rock := chamber.spawn_dynamic_prop({
+		"id": "heavy_rock",
+		"name": "철제 바위",
+		"pos": Vector3(0, 1.5, 0),
+		"mass": 120.0,
+		"original_scale": 1.0,
+		"scale": 1.0,
+		"shape": "cube",
+		"origin_kind": "heavy_prop",
+	})
+	await process_frame
+	# 큰 문(2.0x) → 작은 문(0.5x)으로 떨어뜨려 이동
+	pm.blue_portal.place(Vector3(0, 0.1, 0), PortalMathRef.build_portal_basis(Vector3.UP, Vector3.FORWARD), 2.0)
+	pm.orange_portal.place(Vector3(3, 3.0, 0), PortalMathRef.build_portal_basis(Vector3(-1, 0, 0), Vector3.UP), 0.5)
+	rock.linear_velocity = Vector3(0, -8.0, 0)
+	var tp_rock := pm.blue_portal.teleport_body_now(rock)
+	check(tp_rock and absf(rock.cube_scale - 0.25) < 0.02, "원래 큰 기물 바닥→측면 포탈 통과 이동 및 출구 배율(0.25x) 적용")
+	check(absf(rock.mass - 120.0) < 0.1, "축소된 원래 큰 기물 무게 120kg 불변")
+	check(not rock.can_grab() and not rock.can_push() and not rock.can_recover_to_inventory(), "원래 큰 기물은 작게 줄여도 들기·밀기·인벤토리 회수 불가")
+
+	# 3. 형태별 굴림 거리 비교: 동일한 초기 수평 속도로 던졌을 때 공(sphere)이 상자(cube)보다 훨씬 멀리 굴러감
+	var roll_floor := StaticBody3D.new()
+	roll_floor.collision_layer = 1
+	roll_floor.position = Vector3(0.0, -0.5, 0.0)
+	var rf_col := CollisionShape3D.new()
+	var rf_box := BoxShape3D.new()
+	rf_box.size = Vector3(120.0, 1.0, 40.0)
+	rf_col.shape = rf_box
+	roll_floor.add_child(rf_col)
+	_spawn(roll_floor)
+
+	var test_box: GrabbableCube = _spawn(CubeRef.new())
+	test_box.setup("roll_box", Vector3(0.0, 0.5, -3.0), 0.6, 0.3, "cube", "inventory_item")
+	var test_ball: GrabbableCube = _spawn(CubeRef.new())
+	test_ball.setup("roll_ball", Vector3(0.0, 0.5, 3.0), 0.6, 0.3, "sphere", "inventory_item")
+	await physics_frame
+	test_box.apply_throw(Vector3(11.0, 0.5, 0.0))
+	test_ball.apply_throw(Vector3(11.0, 0.5, 0.0))
+	for _step in 95:
+		await physics_frame
+	var box_dist: float = test_box.global_position.x
+	var ball_dist: float = test_ball.global_position.x
+	check(ball_dist > box_dist * 1.45, "동일 투척 시 공(구 %.2fm)이 상자(큐브 %.2fm)보다 훨씬 멀리 굴러감" % [ball_dist, box_dist], "ball=%.2f box=%.2f" % [ball_dist, box_dist])
+
 
 

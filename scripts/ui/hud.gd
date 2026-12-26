@@ -1,18 +1,29 @@
 class_name HudView
 extends Control
-## 1인칭 3D 플레이 HUD:
-## - 상단 정보 바 (스테이지, 현재 배율·질량, 발사 포탈 크기, 포탈 연결 비율, 타이머, 렌더 모드)
-## - 중앙 동적 크로스헤어 (포탈 설치 가능 여부 색상 피드백 + 파랑/주황 활성 표시 + 큐브 집기 안내)
-## - 하단 관리자 자막 배너 + 힌트 박스 + 단축키 안내
+## 1인칭 3D 플레이 HUD (v1.1.1):
+## - 상단 정보 바 (스테이지, 몸집·무게 불변 표시, 발사 배율, 연결 비율, 타이머, 렌더/LOD 상태)
+## - 중앙 동적 크로스헤어 + 발사 플래시 (손·총 뷰모델 없음)
+## - E 포탈 설치 스킬 HUD (0.3초 연출 + 배율 막대 슬라이더 0.5x~2.0x + 색/배율/가로×세로/설치 가능 사유)
+## - Tab(꾹 누르기) 조준 기물 정보 + 캐릭터 키 대비 비율 실루엣 막대
+## - X 스킬 트리 오버레이 (노드 마우스 호버/모바일 탭 시 설명·키·해금 조건 툴팁)
+## - 하단 1~9 퀵슬롯 바 + 자막 배너 + 힌트
 
 const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
+const SkillTreeRef = preload("res://scripts/core/skill_tree.gd")
+const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
+
+signal skill_node_hovered(skill_id: String)
+signal quickslot_clicked(idx: int)
+signal skill_tree_closed()
 
 
 class CrosshairDraw:
 	extends Control
-	var aim_state: String = "neutral" # neutral | portalable | invalid | grabbable
+	var aim_state: String = "neutral"
 	var blue_active: bool = false
 	var orange_active: bool = false
+	var flash_alpha: float = 0.0
+	var flash_color: Color = Color("#3ec8ff")
 
 	func _draw() -> void:
 		var c := size * 0.5
@@ -24,18 +35,36 @@ class CrosshairDraw:
 		elif aim_state == "invalid":
 			ring_col = UiThemeRef.RED
 
-		# 중앙 조준점
+		if flash_alpha > 0.01:
+			draw_arc(c, 22.0 + (1.0 - flash_alpha) * 10.0, 0.0, TAU, 24, Color(flash_color.r, flash_color.g, flash_color.b, flash_alpha), 3.0)
+
 		draw_circle(c, 3.0, ring_col)
-		# 좌측 파란 포탈 반원
 		var b_col := UiThemeRef.CYAN if blue_active else ring_col * Color(1, 1, 1, 0.45)
 		draw_arc(c, 15.0, PI * 0.6, PI * 1.4, 18, b_col, 2.8 if blue_active else 1.8)
-		# 우측 주황 포탈 반원
 		var o_col := UiThemeRef.ORANGE if orange_active else ring_col * Color(1, 1, 1, 0.45)
 		draw_arc(c, 15.0, -PI * 0.4, PI * 0.4, 18, o_col, 2.8 if orange_active else 1.8)
-		# 설치 불가 표시 (작은 X)
 		if aim_state == "invalid":
 			draw_line(c + Vector2(-5, -5), c + Vector2(5, 5), UiThemeRef.RED, 1.8)
 			draw_line(c + Vector2(5, -5), c + Vector2(-5, 5), UiThemeRef.RED, 1.8)
+
+
+class SilhouetteRatioBar:
+	extends Control
+	var player_height: float = 1.8
+	var object_height: float = 0.85
+
+	func _draw() -> void:
+		var max_h := maxf(maxf(player_height, object_height), 0.5)
+		var base_y := size.y - 18.0
+		var usable_h := size.y - 34.0
+		var ph := (player_height / max_h) * usable_h
+		var oh := (object_height / max_h) * usable_h
+		# 캐릭터 실루엣 막대
+		draw_rect(Rect2(28.0, base_y - ph, 34.0, ph), Color("#3ec8ff"))
+		# 기물 실루엣 막대
+		draw_rect(Rect2(96.0, base_y - oh, 34.0, oh), Color("#ff9a3c"))
+		# 기준 바닥선
+		draw_line(Vector2(14.0, base_y), Vector2(size.x - 14.0, base_y), Color(0.5, 0.6, 0.75, 0.7), 1.5)
 
 
 var stage_label: Label
@@ -53,9 +82,33 @@ var hint_label: Label
 var toast_label: Label
 var controls_bar: Label
 var crosshair: CrosshairDraw
+var screen_flash: ColorRect
+
+# E 포탈 설치 스킬 UI
+var placement_panel: PanelContainer
+var placement_info_label: Label
+var placement_bar: ProgressBar
+var placement_ready_pct: float = 0.0
+
+# Tab 기물 정보 + 비율 실루엣 UI
+var inspect_panel: PanelContainer
+var inspect_title: Label
+var inspect_body: Label
+var silhouette_bar: SilhouetteRatioBar
+
+# X 스킬 트리 UI
+var skill_panel: PanelContainer
+var skill_tooltip_label: Label
+var skill_node_buttons: Dictionary = {}
+var last_hovered_skill: String = ""
+
+# 하단 1~9 퀵슬롯
+var quickslot_panel: PanelContainer
+var quickslot_buttons: Array[Button] = []
 
 var _toast_timer: float = 0.0
 var _subtitle_timer: float = 0.0
+var _flash_timer: float = 0.0
 var hint_visible: bool = false
 
 
@@ -68,36 +121,41 @@ func _ready() -> void:
 
 
 func _build_ui() -> void:
-	# 상단 HUD 패널
+	screen_flash = ColorRect.new()
+	screen_flash.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	screen_flash.color = Color(0.24, 0.78, 1.0, 0.0)
+	screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(screen_flash)
+
 	var top_panel := PanelContainer.new()
 	top_panel.name = "TopHudBar"
 	top_panel.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	top_panel.offset_left = 14
 	top_panel.offset_top = 12
 	top_panel.offset_right = -14
-	top_panel.offset_bottom = 66
+	top_panel.offset_bottom = 64
 	top_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.09, 0.78), Color(0.24, 0.38, 0.58, 0.65), 10, 1))
 	add_child(top_panel)
 
 	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 18)
+	hbox.add_theme_constant_override("separation", 16)
 	top_panel.add_child(hbox)
 
-	stage_label = _make_label("1-1 · 각성실", UiThemeRef.INK, 16, true)
+	stage_label = _make_label("1-1 · 각성실", UiThemeRef.INK, 15, true)
 	hbox.add_child(stage_label)
 
-	scale_label = _make_label("몸집 1.00x (70kg)", UiThemeRef.MINT, 15, true)
+	scale_label = _make_label("몸집 1.00x (70kg 불변)", UiThemeRef.MINT, 14, true)
 	hbox.add_child(scale_label)
 
-	emitter_label = _make_label("포탈 크기 1.00x", Color("#ffd166"), 15, true)
+	emitter_label = _make_label("발사 1.00x", Color("#ffd166"), 14, true)
 	hbox.add_child(emitter_label)
 
-	ratio_label = _make_label("비율: 미연결", UiThemeRef.CYAN, 14, false)
+	ratio_label = _make_label("비율: 미연결", UiThemeRef.CYAN, 13, false)
 	ratio_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hbox.add_child(ratio_label)
 
-	render_mode_label = _make_label("투과 렌더", UiThemeRef.DIM, 13, false)
+	render_mode_label = _make_label("LOD 폴백", UiThemeRef.DIM, 13, false)
 	hbox.add_child(render_mode_label)
 
 	timer_label = _make_label("00:00.0", UiThemeRef.INK, 15, true)
@@ -107,38 +165,96 @@ func _build_ui() -> void:
 	crosshair = CrosshairDraw.new()
 	crosshair.name = "Crosshair"
 	crosshair.set_anchors_preset(Control.PRESET_CENTER)
-	crosshair.offset_left = -24
-	crosshair.offset_top = -24
-	crosshair.offset_right = 24
-	crosshair.offset_bottom = 24
+	crosshair.offset_left = -30
+	crosshair.offset_top = -30
+	crosshair.offset_right = 30
+	crosshair.offset_bottom = 30
 	crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(crosshair)
 
 	aim_prompt_label = _make_label("", UiThemeRef.INK, 14, true)
 	aim_prompt_label.set_anchors_preset(Control.PRESET_CENTER)
-	aim_prompt_label.offset_left = -180
+	aim_prompt_label.offset_left = -200
 	aim_prompt_label.offset_top = 26
-	aim_prompt_label.offset_right = 180
+	aim_prompt_label.offset_right = 200
 	aim_prompt_label.offset_bottom = 52
 	aim_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(aim_prompt_label)
 
+	# E 포탈 설치 스킬 배율 슬라이더 & 상세 정보 (크로스헤어 우측)
+	placement_panel = PanelContainer.new()
+	placement_panel.name = "PortalPlacementHud"
+	placement_panel.set_anchors_preset(Control.PRESET_CENTER)
+	placement_panel.offset_left = 44
+	placement_panel.offset_top = -54
+	placement_panel.offset_right = 290
+	placement_panel.offset_bottom = 58
+	placement_panel.visible = false
+	placement_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	placement_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.06, 0.12, 0.90), UiThemeRef.CYAN, 10, 2))
+	add_child(placement_panel)
+
+	var pvb := VBoxContainer.new()
+	pvb.add_theme_constant_override("separation", 4)
+	placement_panel.add_child(pvb)
+	placement_info_label = _make_label("파랑 포탈 · 1.00x (1.45m×2.25m)", UiThemeRef.CYAN, 13, true)
+	placement_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pvb.add_child(placement_info_label)
+	placement_bar = ProgressBar.new()
+	placement_bar.min_value = 0.5
+	placement_bar.max_value = 2.0
+	placement_bar.value = 1.0
+	placement_bar.custom_minimum_size = Vector2(0, 14)
+	placement_bar.show_percentage = false
+	pvb.add_child(placement_bar)
+
+	# Tab(꾹 누르기) 기물 정보 + 캐릭터 키 대비 실루엣 비교 패널
+	inspect_panel = PanelContainer.new()
+	inspect_panel.name = "InspectInfoPanel"
+	inspect_panel.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+	inspect_panel.offset_left = 18
+	inspect_panel.offset_top = -125
+	inspect_panel.offset_right = 330
+	inspect_panel.offset_bottom = 125
+	inspect_panel.visible = false
+	inspect_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.92), UiThemeRef.ORANGE, 12, 2))
+	add_child(inspect_panel)
+
+	var ivb := VBoxContainer.new()
+	ivb.add_theme_constant_override("separation", 6)
+	inspect_panel.add_child(ivb)
+	inspect_title = _make_label("기물 정보 (Tab)", UiThemeRef.ORANGE, 15, true)
+	ivb.add_child(inspect_title)
+	inspect_body = _make_label("조준 중인 기물이 없습니다.", UiThemeRef.INK, 13, false)
+	inspect_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ivb.add_child(inspect_body)
+	silhouette_bar = SilhouetteRatioBar.new()
+	silhouette_bar.custom_minimum_size = Vector2(160, 100)
+	ivb.add_child(silhouette_bar)
+
+	# X 스킬 트리 오버레이
+	_build_skill_tree_overlay()
+
+	# 1~9 퀵슬롯 바
+	_build_quickslot_bar()
+
 	# 토스트 메시지
 	toast_label = _make_label("", Color("#ffd166"), 15, true)
 	toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	toast_label.offset_left = -280
-	toast_label.offset_top = 76
-	toast_label.offset_right = 280
-	toast_label.offset_bottom = 104
+	toast_label.offset_left = -300
+	toast_label.offset_top = 72
+	toast_label.offset_right = 300
+	toast_label.offset_bottom = 100
 	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(toast_label)
 
-	# 힌트 패널 (좌측 상단 아래)
+	# 힌트 패널
 	hint_panel = PanelContainer.new()
 	hint_panel.name = "HintPanel"
 	hint_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	hint_panel.offset_left = 14
-	hint_panel.offset_top = 78
+	hint_panel.offset_top = 76
 	hint_panel.offset_right = 460
 	hint_panel.offset_bottom = 175
 	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -150,14 +266,14 @@ func _build_ui() -> void:
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint_panel.add_child(hint_label)
 
-	# 하단 관리자 자막 배너
+	# 자막 배너
 	subtitle_panel = PanelContainer.new()
 	subtitle_panel.name = "SubtitlePanel"
 	subtitle_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	subtitle_panel.offset_left = -360
-	subtitle_panel.offset_top = -124
-	subtitle_panel.offset_right = 360
-	subtitle_panel.offset_bottom = -44
+	subtitle_panel.offset_left = -350
+	subtitle_panel.offset_top = -156
+	subtitle_panel.offset_right = 350
+	subtitle_panel.offset_bottom = -84
 	subtitle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	subtitle_panel.visible = false
 	subtitle_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.02, 0.04, 0.08, 0.86), Color(0.28, 0.48, 0.72, 0.72), 12, 1))
@@ -166,26 +282,146 @@ func _build_ui() -> void:
 	var sub_vbox := VBoxContainer.new()
 	sub_vbox.add_theme_constant_override("separation", 3)
 	subtitle_panel.add_child(sub_vbox)
-
 	subtitle_speaker_label = _make_label("추방된 관리자 베일", UiThemeRef.ORANGE, 13, true)
 	sub_vbox.add_child(subtitle_speaker_label)
-
-	subtitle_text_label = _make_label("", UiThemeRef.INK, 15, false)
+	subtitle_text_label = _make_label("", UiThemeRef.INK, 14, false)
 	subtitle_text_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub_vbox.add_child(subtitle_text_label)
 
-	# 최하단 PC 단축키 안내
+	# 하단 PC 조작 바
 	controls_bar = _make_label(
-		"WASD 이동 · Space 점프 · 좌/우클릭 파랑/주황 포탈 · Q/Z/휠 크기(0.5x~2.0x) · E 집기 · X 회수 · R 리셋 · H 힌트 · Esc 메뉴",
+		"WASD 이동 · Shift 달리기 · C 앉기 · E 포탈 설치(드래그 배율) · Q 회수 · F 집기/던지기 · Tab 기물정보 · X 스킬트리 · 1~9 퀵슬롯 · F1 개발자 · F3 디버그",
 		UiThemeRef.DIM,
-		12,
+		11,
 		false
 	)
 	controls_bar.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	controls_bar.offset_top = -30
-	controls_bar.offset_bottom = -8
+	controls_bar.offset_top = -22
+	controls_bar.offset_bottom = -4
 	controls_bar.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(controls_bar)
+
+
+func _build_skill_tree_overlay() -> void:
+	skill_panel = PanelContainer.new()
+	skill_panel.name = "SkillTreeOverlay"
+	skill_panel.set_anchors_preset(Control.PRESET_CENTER)
+	skill_panel.offset_left = -310
+	skill_panel.offset_top = -210
+	skill_panel.offset_right = 310
+	skill_panel.offset_bottom = 210
+	skill_panel.visible = false
+	skill_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	skill_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.11, 0.96), UiThemeRef.CYAN, 14, 2))
+	add_child(skill_panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	skill_panel.add_child(vb)
+
+	var title := _make_label("초능력 스킬 트리 (X)", UiThemeRef.CYAN, 22, true)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(title)
+
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
+	vb.add_child(grid)
+
+	skill_node_buttons.clear()
+	for n in SkillTreeRef.NODES:
+		var nid := str(n["id"])
+		var b := Button.new()
+		b.text = "%s (%s)" % [str(n["name"]), str(n["key"])]
+		b.custom_minimum_size = Vector2(260, 48)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.mouse_entered.connect(func(): _on_skill_hover(nid))
+		b.pressed.connect(func(): _on_skill_hover(nid))
+		grid.add_child(b)
+		skill_node_buttons[nid] = b
+
+	var tip_panel := PanelContainer.new()
+	tip_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.05, 0.08, 0.14, 0.95), UiThemeRef.ORANGE, 10, 1))
+	vb.add_child(tip_panel)
+
+	skill_tooltip_label = _make_label("노드에 마우스를 올리거나 탭하면 상세 설명과 해금 조건이 표시됩니다.", UiThemeRef.INK, 13, false)
+	skill_tooltip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	skill_tooltip_label.custom_minimum_size = Vector2(0, 74)
+	tip_panel.add_child(skill_tooltip_label)
+
+	var close_b := Button.new()
+	close_b.text = "닫기 (X / Esc)"
+	close_b.pressed.connect(func(): emit_signal("skill_tree_closed"))
+	vb.add_child(close_b)
+
+
+func _on_skill_hover(skill_id: String) -> void:
+	last_hovered_skill = skill_id
+	emit_signal("skill_node_hovered", skill_id)
+
+
+func refresh_skill_tree(tree: SkillTree) -> void:
+	for n in SkillTreeRef.NODES:
+		var nid := str(n["id"])
+		var b: Button = skill_node_buttons.get(nid, null)
+		if b != null:
+			var unl := tree.is_unlocked(nid)
+			b.text = "%s %s (%s)" % ["✓" if unl else "🔒", str(n["name"]), str(n["key"])]
+			b.add_theme_color_override("font_color", UiThemeRef.MINT if unl else UiThemeRef.DIM)
+	if not last_hovered_skill.is_empty():
+		skill_tooltip_label.text = tree.tooltip_text(last_hovered_skill)
+
+
+func set_skill_tooltip(text_val: String) -> void:
+	skill_tooltip_label.text = text_val
+
+
+func set_skill_tree_visible(open: bool) -> void:
+	skill_panel.visible = open
+
+
+func _build_quickslot_bar() -> void:
+	quickslot_panel = PanelContainer.new()
+	quickslot_panel.name = "QuickslotBar"
+	quickslot_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	quickslot_panel.offset_left = -330
+	quickslot_panel.offset_top = -76
+	quickslot_panel.offset_right = 330
+	quickslot_panel.offset_bottom = -26
+	quickslot_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.09, 0.78), Color(0.24, 0.38, 0.58, 0.6), 8, 1))
+	add_child(quickslot_panel)
+
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 4)
+	quickslot_panel.add_child(hb)
+
+	quickslot_buttons.clear()
+	for i in 9:
+		var b := Button.new()
+		b.text = "%d" % (i + 1)
+		b.custom_minimum_size = Vector2(64, 38)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_size_override("font_size", 11)
+		var idx := i
+		b.pressed.connect(func(): emit_signal("quickslot_clicked", idx))
+		hb.add_child(b)
+		quickslot_buttons.append(b)
+
+
+func refresh_quickslots(slots: Array, selected_idx: int) -> void:
+	for i in mini(slots.size(), quickslot_buttons.size()):
+		var b := quickslot_buttons[i]
+		var it: Dictionary = slots[i]
+		if it.is_empty():
+			b.text = "%d" % (i + 1)
+		else:
+			b.text = "%d:%s" % [i + 1, str(it.get("name", "아이템")).substr(0, 4)]
+		var sel := (i == selected_idx)
+		var border := UiThemeRef.CYAN if sel else Color(0.24, 0.34, 0.50, 0.55)
+		var bg := Color(0.10, 0.24, 0.38, 0.92) if sel else Color(0.05, 0.08, 0.14, 0.78)
+		b.add_theme_stylebox_override("normal", UiThemeRef.stylebox(bg, border, 6, 2 if sel else 1))
 
 
 func _make_label(text_val: String, color: Color, font_size: int, bold: bool) -> Label:
@@ -193,12 +429,57 @@ func _make_label(text_val: String, color: Color, font_size: int, bold: bool) -> 
 	l.text = text_val
 	l.add_theme_color_override("font_color", color)
 	l.add_theme_font_size_override("font_size", font_size)
-	if bold:
-		l.add_theme_font_override("font", UiThemeRef.font_bold())
-	else:
-		l.add_theme_font_override("font", UiThemeRef.font_regular())
+	l.add_theme_font_override("font", UiThemeRef.font_bold() if bold else UiThemeRef.font_regular())
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
+
+
+func trigger_fire_flash(col: Color) -> void:
+	crosshair.flash_color = col
+	crosshair.flash_alpha = 0.95
+	crosshair.queue_redraw()
+	screen_flash.color = Color(col.r, col.g, col.b, 0.14)
+	_flash_timer = 0.14
+
+
+func update_placement_hud(active: bool, color_name: String, p_scale: float, valid: bool, reason: String, charge_pct := 1.0) -> void:
+	placement_panel.visible = active
+	if not active:
+		return
+	var dim := PortalMathRef.portal_dimensions(p_scale)
+	var status := "✓ 설치 가능 (손 떼기/좌클릭 확정)" if valid else ("✗ 불가: " + reason)
+	var charge_txt := (" [준비 %.0f%%]" % (charge_pct * 100.0)) if charge_pct < 0.99 else ""
+	placement_info_label.text = "%s 포탈 · %.2fx (%.2fm×%.2fm)%s\n%s" % [color_name, p_scale, dim.x, dim.y, charge_txt, status]
+	placement_info_label.add_theme_color_override("font_color", UiThemeRef.MINT if valid else UiThemeRef.RED)
+	placement_bar.value = clampf(p_scale, 0.5, 2.0)
+
+
+func show_inspect_info(show_now: bool, info: Dictionary, player_height: float) -> void:
+	inspect_panel.visible = show_now
+	if not show_now:
+		return
+	if info.is_empty():
+		inspect_title.text = "기물 정보 (Tab)"
+		inspect_body.text = "조준 중인 기물이 없습니다.\n캐릭터 현재 키: %.2fm" % player_height
+		silhouette_bar.player_height = player_height
+		silhouette_bar.object_height = 0.0
+		silhouette_bar.queue_redraw()
+		return
+	var obj_h := float(info.get("height_m", 0.85))
+	var ratio := obj_h / maxf(player_height, 0.1)
+	var rec_txt := "회수 가능 (원래 크기)" if bool(info.get("can_recover", false)) else ("회수 불가 (원래 큰 기물)" if str(info.get("origin_kind", "")) != "inventory_item" else "원래 크기(%.2fx) 축소 시 회수 가능" % float(info.get("original_scale", 0.35)))
+	inspect_title.text = "%s (%s)" % [str(info.get("name", "기물")), str(info.get("shape", "큐브"))]
+	inspect_body.text = "배율: %.2fx (원본 %.2fx) · 무게: %.2fkg (불변)\n높이: %.2fm (캐릭터 대비 %.0f%%)\n상태: %s" % [
+		float(info.get("scale", 1.0)),
+		float(info.get("original_scale", 1.0)),
+		float(info.get("mass_kg", 10.0)),
+		obj_h,
+		ratio * 100.0,
+		rec_txt,
+	]
+	silhouette_bar.player_height = player_height
+	silhouette_bar.object_height = obj_h
+	silhouette_bar.queue_redraw()
 
 
 func set_stage_info(code: String, title: String, hint_text: String) -> void:
@@ -215,7 +496,7 @@ func toggle_hint() -> bool:
 
 
 func set_player_scale(scale_val: float, mass_val: float) -> void:
-	scale_label.text = "몸집 %.2fx (%.0fkg)" % [scale_val, mass_val]
+	scale_label.text = "몸집 %.2fx (%.0fkg 불변)" % [scale_val, mass_val]
 	if scale_val >= 1.35:
 		scale_label.add_theme_color_override("font_color", UiThemeRef.ORANGE)
 	elif scale_val <= 0.75:
@@ -231,10 +512,13 @@ func set_portal_info(selected_scale: float, ratio_text: String, blue_on: bool, o
 	crosshair.orange_active = orange_on
 	crosshair.queue_redraw()
 	if render_mode == "subviewport":
-		render_mode_label.text = "포탈 투과: SubViewport"
+		render_mode_label.text = "포탈: SubViewport(LOD)"
 		render_mode_label.add_theme_color_override("font_color", UiThemeRef.MINT)
+	elif render_mode == "fallback_low_fps":
+		render_mode_label.text = "포탈: 저FPS 자동 폴백"
+		render_mode_label.add_theme_color_override("font_color", UiThemeRef.RED)
 	else:
-		render_mode_label.text = "포탈 투과: 성능 폴백"
+		render_mode_label.text = "포탈: 볼텍스 폴백"
 		render_mode_label.add_theme_color_override("font_color", Color("#ffd166"))
 
 
@@ -287,3 +571,9 @@ func _process(delta: float) -> void:
 		_subtitle_timer -= delta
 		if _subtitle_timer <= 0.0:
 			subtitle_panel.visible = false
+	if _flash_timer > 0.0:
+		_flash_timer = maxf(0.0, _flash_timer - delta)
+		screen_flash.color.a = (_flash_timer / 0.14) * 0.14
+	if crosshair.flash_alpha > 0.0:
+		crosshair.flash_alpha = maxf(0.0, crosshair.flash_alpha - delta * 5.0)
+		crosshair.queue_redraw()

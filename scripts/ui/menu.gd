@@ -17,6 +17,7 @@ signal reset_stage_requested()
 signal next_stage_requested()
 signal back_to_menu_requested()
 signal settings_changed()
+signal open_logs_requested()
 signal quit_requested()
 
 var active_screen: String = "main" # main | stages | settings | pause | clear | ending | none
@@ -187,24 +188,148 @@ func _gather_custom_stages() -> Array[Dictionary]:
 	return out
 
 
+var _rebinding_action: String = ""
+
+
 func show_settings(from_pause: bool) -> void:
 	_return_to_pause = from_pause
 	active_screen = "settings"
 	visible = true
 	_clear_content()
 
-	_add_title("감도 · 조작 · 그래픽 설정", UiThemeRef.CYAN, 24)
+	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.1.1)", UiThemeRef.CYAN, 22)
 	if _settings == null:
 		return
+	var is_mobile := SettingsRef.is_mobile_platform()
 
-	_add_slider_row("마우스 감도", 0.05, 1.50, 0.05, _settings.mouse_sensitivity, func(v: float):
+	# ── 1. 시점 · 감도 · 조작 ──
+	_add_subtitle("── 시점 및 조작 ──", UiThemeRef.ORANGE)
+	_add_slider_row("시야 각도 (FOV)", 60.0, 120.0, 1.0, _settings.fov, func(v: float):
+		_settings.fov = v
+		emit_signal("settings_changed")
+	)
+	_add_slider_row("화면 밝기 (감마)", 0.50, 2.00, 0.05, _settings.gamma, func(v: float):
+		_settings.gamma = v
+		emit_signal("settings_changed")
+	)
+	_add_slider_row("마우스 감도", 0.10, 5.00, 0.05, _settings.mouse_sensitivity, func(v: float):
 		_settings.mouse_sensitivity = v
 		emit_signal("settings_changed")
 	)
-	_add_slider_row("터치 시점 감도", 0.05, 1.50, 0.05, _settings.touch_sensitivity, func(v: float):
+	_add_slider_row("터치 시점 감도", 0.10, 5.00, 0.05, _settings.touch_sensitivity, func(v: float):
 		_settings.touch_sensitivity = v
 		emit_signal("settings_changed")
 	)
+	_add_toggle_row("시점 Y축 반전", _settings.invert_y, func(on: bool):
+		_settings.invert_y = on
+		emit_signal("settings_changed")
+	)
+	_add_toggle_row("시점 스무딩 (부드러운 회전)", _settings.look_smoothing, func(on: bool):
+		_settings.look_smoothing = on
+		emit_signal("settings_changed")
+	)
+	_add_cycle_row("달리기 방식 (Shift)", SettingsRef.SPRINT_LABELS.get(_settings.sprint_mode, _settings.sprint_mode), func():
+		var idx := SettingsRef.SPRINT_MODES.find(_settings.sprint_mode)
+		_settings.sprint_mode = SettingsRef.SPRINT_MODES[(idx + 1) % SettingsRef.SPRINT_MODES.size()]
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+	_add_cycle_row("모바일 터치 조작", SettingsRef.TOUCH_LABELS.get(_settings.touch_mode, _settings.touch_mode), func():
+		var idx := SettingsRef.TOUCH_MODES.find(_settings.touch_mode)
+		_settings.touch_mode = SettingsRef.TOUCH_MODES[(idx + 1) % SettingsRef.TOUCH_MODES.size()]
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+
+	# ── 2. 그래픽 · 포탈 LOD ──
+	_add_subtitle("── 그래픽 및 포탈 렌더 부하 보호 ──", UiThemeRef.ORANGE)
+	_add_cycle_row("품질 프리셋", SettingsRef.QUALITY_LABELS.get(_settings.quality, _settings.quality), func():
+		var idx := SettingsRef.QUALITIES.find(_settings.quality)
+		var next_q := SettingsRef.QUALITIES[(idx + 1) % SettingsRef.QUALITIES.size()]
+		_settings.apply_quality_preset(next_q)
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+	if not is_mobile:
+		_add_cycle_row("화면 모드", SettingsRef.DISPLAY_LABELS.get(_settings.display_mode, _settings.display_mode), func():
+			var idx := SettingsRef.DISPLAY_MODES.find(_settings.display_mode)
+			_settings.display_mode = SettingsRef.DISPLAY_MODES[(idx + 1) % SettingsRef.DISPLAY_MODES.size()]
+			emit_signal("settings_changed")
+			show_settings(_return_to_pause)
+		)
+		_add_cycle_row("해상도", "%dx%d" % [_settings.resolution.x, _settings.resolution.y], func():
+			var idx := SettingsRef.RESOLUTIONS.find(_settings.resolution)
+			_settings.resolution = SettingsRef.RESOLUTIONS[(idx + 1) % SettingsRef.RESOLUTIONS.size()]
+			emit_signal("settings_changed")
+			show_settings(_return_to_pause)
+		)
+		_add_toggle_row("수직 동기화 (V-Sync)", _settings.vsync, func(on: bool):
+			_settings.vsync = on
+			_settings.quality = "custom"
+			emit_signal("settings_changed")
+		)
+		_add_cycle_row("안티앨리어싱 (MSAA)", "%dx" % _settings.msaa_level if _settings.msaa_level > 0 else "끄기(0x)", func():
+			var idx := SettingsRef.MSAA_OPTIONS.find(_settings.msaa_level)
+			_settings.msaa_level = SettingsRef.MSAA_OPTIONS[(idx + 1) % SettingsRef.MSAA_OPTIONS.size()]
+			_settings.quality = "custom"
+			emit_signal("settings_changed")
+			show_settings(_return_to_pause)
+		)
+	_add_slider_row("렌더 스케일", 0.50, 1.00, 0.05, _settings.render_scale, func(v: float):
+		_settings.render_scale = v
+		_settings.quality = "custom"
+		emit_signal("settings_changed")
+	)
+	_add_cycle_row("FPS 제한", "무제한" if _settings.fps_limit == 0 else "%d FPS" % _settings.fps_limit, func():
+		var idx := SettingsRef.FPS_LIMITS.find(_settings.fps_limit)
+		_settings.fps_limit = SettingsRef.FPS_LIMITS[(idx + 1) % SettingsRef.FPS_LIMITS.size()]
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+	_add_toggle_row("그림자", _settings.shadows_enabled, func(on: bool):
+		_settings.shadows_enabled = on
+		_settings.quality = "custom"
+		emit_signal("settings_changed")
+	)
+	_add_cycle_row("텍스처 이방성 필터", "%dx" % _settings.texture_anisotropy, func():
+		var idx := SettingsRef.ANISO_OPTIONS.find(_settings.texture_anisotropy)
+		_settings.texture_anisotropy = SettingsRef.ANISO_OPTIONS[(idx + 1) % SettingsRef.ANISO_OPTIONS.size()]
+		_settings.quality = "custom"
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+	_add_toggle_row("거리 안개", _settings.fog_enabled, func(on: bool):
+		_settings.fog_enabled = on
+		_settings.quality = "custom"
+		emit_signal("settings_changed")
+	)
+	_add_toggle_row("포탈 투과 렌더 (SubViewport · 끄면 폴백)", _settings.portal_subviewport_enabled, func(on: bool):
+		_settings.portal_subviewport_enabled = on
+		emit_signal("settings_changed")
+	)
+	_add_cycle_row("포탈 뷰포트 해상도", "%.2fx" % _settings.portal_res_scale, func():
+		var idx := SettingsRef.PORTAL_RES_SCALES.find(_settings.portal_res_scale)
+		_settings.portal_res_scale = SettingsRef.PORTAL_RES_SCALES[(idx + 1) % SettingsRef.PORTAL_RES_SCALES.size()]
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+	_add_slider_row("포탈 LOD 활성 거리(m)", 3.0, 20.0, 1.0, _settings.portal_lod_distance, func(v: float):
+		_settings.portal_lod_distance = v
+		emit_signal("settings_changed")
+	)
+	_add_toggle_row("저FPS 시 포탈 자동 폴백", _settings.low_fps_auto_fallback, func(on: bool):
+		_settings.low_fps_auto_fallback = on
+		emit_signal("settings_changed")
+	)
+	_add_cycle_row("FPS / 디버그 표시", SettingsRef.FPS_OVERLAY_LABELS.get(_settings.fps_overlay_mode, _settings.fps_overlay_mode), func():
+		var idx := SettingsRef.FPS_OVERLAY_MODES.find(_settings.fps_overlay_mode)
+		_settings.fps_overlay_mode = SettingsRef.FPS_OVERLAY_MODES[(idx + 1) % SettingsRef.FPS_OVERLAY_MODES.size()]
+		emit_signal("settings_changed")
+		show_settings(_return_to_pause)
+	)
+
+	# ── 3. 오디오 ──
+	_add_subtitle("── 오디오 ──", UiThemeRef.ORANGE)
 	_add_slider_row("마스터 볼륨", 0.0, 1.0, 0.05, _settings.master_volume, func(v: float):
 		_settings.master_volume = v
 		emit_signal("settings_changed")
@@ -218,41 +343,45 @@ func show_settings(from_pause: bool) -> void:
 		emit_signal("settings_changed")
 	)
 
-	_add_toggle_row("시점 Y축 반전", _settings.invert_y, func(on: bool):
-		_settings.invert_y = on
-		emit_signal("settings_changed")
-	)
-	_add_toggle_row("포탈 투과 렌더 (SubViewport · 끄면 폴백)", _settings.portal_subviewport_enabled, func(on: bool):
-		_settings.portal_subviewport_enabled = on
-		emit_signal("settings_changed")
-	)
+	# ── 4. 조작키 리바인딩 ──
+	if not is_mobile:
+		_add_subtitle("── 조작키 리바인딩 (버튼 클릭 후 새 키 입력) ──", UiThemeRef.ORANGE)
+		if not _settings.last_binding_warning.is_empty():
+			_add_subtitle("⚠ " + _settings.last_binding_warning, UiThemeRef.RED)
+		for act in ["move_forward", "move_back", "move_left", "move_right", "jump", "interact", "portal_recall", "grab", "crouch", "sprint", "inspect", "skill_tree", "reset"]:
+			var a_key: String = act
+			var cur_txt := "키 입력 대기..." if _rebinding_action == a_key else _settings.key_label(a_key)
+			_add_cycle_row(str(SettingsRef.ACTION_LABELS.get(a_key, a_key)), cur_txt, func():
+				_rebinding_action = a_key
+				show_settings(_return_to_pause)
+			)
 
-	_add_cycle_row("그래픽 품질", SettingsRef.QUALITY_LABELS.get(_settings.quality, _settings.quality), func():
-		var idx := SettingsRef.QUALITIES.find(_settings.quality)
-		_settings.quality = SettingsRef.QUALITIES[(idx + 1) % SettingsRef.QUALITIES.size()]
-		emit_signal("settings_changed")
-		show_settings(_return_to_pause)
-	)
-	_add_cycle_row("모바일 터치 조작", SettingsRef.TOUCH_LABELS.get(_settings.touch_mode, _settings.touch_mode), func():
-		var idx := SettingsRef.TOUCH_MODES.find(_settings.touch_mode)
-		_settings.touch_mode = SettingsRef.TOUCH_MODES[(idx + 1) % SettingsRef.TOUCH_MODES.size()]
-		emit_signal("settings_changed")
-		show_settings(_return_to_pause)
-	)
-
-	_add_subtitle("PC 조작: WASD 이동 · Space 점프 · 좌/우클릭 포탈 · Q/Z/휠 크기 · E 집기 · R 리셋 · Esc 메뉴", UiThemeRef.DIM)
-	_add_button("조작키 기본값 복원", func():
-		_settings.reset_bindings()
+	_add_button("오류 로그 보기·복사", func(): emit_signal("open_logs_requested"), UiThemeRef.ORANGE)
+	_add_button("전체 설정 기본값 복원", func():
+		_rebinding_action = ""
+		_settings.reset_all_defaults()
 		emit_signal("settings_changed")
 		show_settings(_return_to_pause)
 	)
 	_add_button("저장하고 돌아가기", func():
+		_rebinding_action = ""
 		_settings.save_to_disk()
 		if _return_to_pause:
 			show_pause("", _pause_in_editor_test)
 		else:
 			show_main_menu()
 	, UiThemeRef.CYAN)
+
+
+func _input(event: InputEvent) -> void:
+	if active_screen == "settings" and not _rebinding_action.is_empty() and event is InputEventKey and event.pressed and not event.echo:
+		var kev: InputEventKey = event
+		if kev.keycode != KEY_ESCAPE:
+			_settings.set_binding(_rebinding_action, int(kev.keycode))
+			emit_signal("settings_changed")
+		_rebinding_action = ""
+		show_settings(_return_to_pause)
+		get_viewport().set_input_as_handled()
 
 
 func show_pause(stage_title := "", in_editor_test := false) -> void:
@@ -272,6 +401,7 @@ func show_pause(stage_title := "", in_editor_test := false) -> void:
 	if not in_editor_test:
 		_add_button("스테이지 선택", func(): show_stage_select("official"))
 	_add_button("설정", func(): show_settings(true))
+	_add_button("오류 로그 보기·복사", func(): emit_signal("open_logs_requested"), UiThemeRef.ORANGE)
 	_add_button("메인 메뉴로", func(): emit_signal("back_to_menu_requested"), UiThemeRef.RED)
 
 

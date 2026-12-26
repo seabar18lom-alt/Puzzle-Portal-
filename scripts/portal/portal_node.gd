@@ -1,13 +1,17 @@
 class_name PortalNode
 extends Node3D
-## 3D 포탈 인스턴스 (파란 문 / 주황 문).
-## - 벽·바닥·천장에 배치
-## - SubViewport 기반 1차 시야 투과 렌더 + 헤드리스/저사양 시 발광 볼텍스 폴백
-## - Area3D + 프레임 기반 평면 교차 감지로 플레이어·큐브 순간이동 및 크기 변환 수행
+## 3D 포탈 인스턴스 (파란 문 / 주황 문) — v1.1.1.
+## - 재귀 깊이 1 제한 (레이어 1 월드 / 레이어 2 포탈 표면 분리)
+## - 거리 기반 LOD (기본 7m): 멀거나 프러스텀/벽 뒤면 발광 볼텍스 + UPDATE_DISABLED(부하 0), 진입 시 0.4초 열림 연출 + SubViewport 활성
+## - 배율 시야 보정: 출구 배율 기준 near clip/최소 이격 보정 + 작은 출구(0.1x~0.5x) 최소 해상도 보장
+## - 물리 판정(Area3D)은 LOD 상태와 무관하게 항상 동일 작동, 회수(Q) 시 통과 중 물체 안전 배출
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 
 enum PortalColor { BLUE, ORANGE }
+
+const LOD_OPEN_DURATION := 0.4
+const MAX_RECURSION_DEPTH := 1
 
 signal body_teleported(body: Node3D, from_portal: PortalNode, to_portal: PortalNode, result: Dictionary)
 signal body_blocked_too_large(body: Node3D, entity_scale: float, portal_scale: float)
@@ -19,6 +23,15 @@ var linked_portal: PortalNode = null
 var subviewport_enabled: bool = true
 var render_mode: String = "fallback_shader"
 var tex_size: Vector2i = Vector2i(384, 576)
+var portal_res_scale: float = 0.5
+var lod_distance: float = 7.0
+var lod_state: String = "closed_vortex" # closed_vortex | opening | open_subviewport
+var lod_open_progress: float = 0.0
+var last_viewer_distance: float = 999.0
+var last_near_clip: float = 0.08
+var last_viewport_size: Vector2i = Vector2i(384, 576)
+var synced_fov: float = 75.0
+var synced_gamma: float = 1.0
 
 var _frame_mesh: MeshInstance3D
 var _surface_mesh: MeshInstance3D
@@ -43,8 +56,12 @@ func _init(p_color: int = PortalColor.BLUE) -> void:
 func _ready() -> void:
 	_build_visuals()
 	_build_trigger()
-	_build_subviewport()
 	visible = false
+	_refresh_render_mode()
+
+
+func _exit_tree() -> void:
+	_release_subviewport()
 
 
 func accent_color() -> Color:
@@ -59,7 +76,6 @@ func _build_visuals() -> void:
 	_frame_mat.emission_energy_multiplier = 2.4
 	_frame_mat.roughness = 0.2
 
-	# 외곽 빛나는 프레임 4변을 하나의 루트로 구성
 	var frame_root := Node3D.new()
 	frame_root.name = "FrameRoot"
 	add_child(frame_root)
@@ -88,7 +104,6 @@ func _build_visuals() -> void:
 	_surface_mesh.name = "PortalSurfaceMesh"
 	_surface_mesh.material_override = _surface_mat
 	_surface_mesh.position = Vector3(0.0, 0.0, 0.015)
-	# 포탈 카메라가 자기 표면 메쉬를 중복 촬영하지 않도록 레이어 2 사용
 	_surface_mesh.layers = 2
 	add_child(_surface_mesh)
 
@@ -126,22 +141,46 @@ func _build_trigger() -> void:
 	_trigger_area.body_exited.connect(_on_body_exited)
 
 
-func _build_subviewport() -> void:
+func _safe_tex_size(sz: Vector2i) -> Vector2i:
+	return Vector2i(clampi(sz.x, 64, 1024), clampi(sz.y, 64, 1024))
+
+
+func _ensure_subviewport() -> bool:
+	if DisplayServer.get_name() == "headless" or not is_inside_tree():
+		return false
+	if _sub_viewport != null and is_instance_valid(_sub_viewport) and _portal_cam != null and is_instance_valid(_portal_cam):
+		_sub_viewport.size = _safe_tex_size(last_viewport_size)
+		return true
+	_release_subviewport()
 	_sub_viewport = SubViewport.new()
 	_sub_viewport.name = "PortalSubViewport"
-	_sub_viewport.size = tex_size
+	_sub_viewport.size = _safe_tex_size(last_viewport_size)
 	_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_sub_viewport.msaa_3d = Viewport.MSAA_DISABLED
+	_sub_viewport.use_debanding = false
 	add_child(_sub_viewport)
 
 	_portal_cam = Camera3D.new()
 	_portal_cam.name = "PortalCamera"
-	_portal_cam.fov = 75.0
-	_portal_cam.near = 0.08
+	_portal_cam.fov = synced_fov
+	_portal_cam.near = last_near_clip
 	_portal_cam.far = 120.0
-	# 레이어 1만 렌더링하여 무한 재귀(포탈 표면 레이어 2) 차단
+	# 재귀 깊이 1 강제: 레이어 1 월드만 촬영하여 포탈 표면(레이어 2) 재귀 차단
 	_portal_cam.cull_mask = 1
 	_sub_viewport.add_child(_portal_cam)
+	return true
+
+
+func _release_subviewport() -> void:
+	if _surface_mat != null:
+		_surface_mat.albedo_texture = null
+	if _sub_viewport != null and is_instance_valid(_sub_viewport):
+		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if _sub_viewport.get_parent() != null:
+			_sub_viewport.get_parent().remove_child(_sub_viewport)
+		_sub_viewport.queue_free()
+	_sub_viewport = null
+	_portal_cam = null
 
 
 func _rebuild_geometry() -> void:
@@ -158,7 +197,6 @@ func _rebuild_geometry() -> void:
 	back.size = Vector2(w + border * 1.4, h + border * 1.4)
 	_back_plate_mesh.mesh = back
 
-	# 외곽 사각 테두리 메시(ArrayMesh) 생성
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var ow := w * 0.5 + border
@@ -197,6 +235,8 @@ func place(pos: Vector3, basis: Basis, p_scale: float) -> void:
 	global_transform = Transform3D(basis.orthonormalized(), pos)
 	is_placed = true
 	visible = true
+	lod_open_progress = 0.0
+	lod_state = "closed_vortex"
 	_tracked_bodies.clear()
 	_cooldowns.clear()
 	_rebuild_geometry()
@@ -206,62 +246,149 @@ func place(pos: Vector3, basis: Basis, p_scale: float) -> void:
 func clear_portal() -> void:
 	is_placed = false
 	visible = false
+	lod_open_progress = 0.0
+	lod_state = "closed_vortex"
 	_tracked_bodies.clear()
 	_cooldowns.clear()
-	if _sub_viewport != null:
+	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_refresh_render_mode()
 
 
-func configure_rendering(use_subviewport: bool, viewport_size := Vector2i(384, 576)) -> void:
+## 포탈 회수(Q): 통과 중인 물체가 있으면 포탈 바깥 법선 방향으로 안전하게 밀어낸 뒤 제거한다.
+func safe_withdraw() -> int:
+	var ejected := 0
+	if is_placed:
+		var nrm := global_transform.basis.z.normalized()
+		var bodies_to_check: Array[Node3D] = []
+		if _trigger_area != null and is_instance_valid(_trigger_area):
+			for b in _trigger_area.get_overlapping_bodies():
+				if b is Node3D and not bodies_to_check.has(b):
+					bodies_to_check.append(b)
+		for id in _tracked_bodies.keys():
+			var inst: Object = instance_from_id(id)
+			if inst is Node3D and is_instance_valid(inst) and not bodies_to_check.has(inst):
+				bodies_to_check.append(inst as Node3D)
+		for b in bodies_to_check:
+			if b.has_method("get_portal_state"):
+				b.global_position += nrm * 0.65
+				ejected += 1
+	clear_portal()
+	return ejected
+
+
+func configure_rendering(use_subviewport: bool, viewport_size := Vector2i(384, 576), p_lod_dist := 7.0, p_res_scale := 0.5) -> void:
 	subviewport_enabled = use_subviewport
-	tex_size = viewport_size
-	if _sub_viewport != null:
+	tex_size = _safe_tex_size(viewport_size)
+	last_viewport_size = tex_size
+	lod_distance = clampf(p_lod_dist, 2.0, 30.0)
+	portal_res_scale = clampf(p_res_scale, 0.25, 1.0)
+	if not subviewport_enabled:
+		_release_subviewport()
+	elif _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.size = tex_size
 	_refresh_render_mode()
 
 
+func sync_camera_settings(fov_deg: float, gamma_val: float) -> void:
+	synced_fov = clampf(fov_deg, 60.0, 120.0)
+	synced_gamma = clampf(gamma_val, 0.5, 2.0)
+	if _portal_cam != null and is_instance_valid(_portal_cam):
+		_portal_cam.fov = synced_fov
+
+
+## 거리 기반 LOD (기본 7m) + 프러스텀/가림 판정 + 0.4초 열림 연출.
+## 물리 판정은 LOD와 무관하게 항상 활성 유지된다.
+func evaluate_lod(
+	viewer_pos: Vector3,
+	in_frustum: bool,
+	occluded: bool,
+	delta: float,
+	force_fallback := false
+) -> Dictionary:
+	last_viewer_distance = viewer_pos.distance_to(global_position)
+	var linked_ready := is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed
+	var near_enough := last_viewer_distance <= lod_distance
+	var visible_enough := (in_frustum or last_viewer_distance < 2.2) and not occluded
+	var want_open := linked_ready and subviewport_enabled and not force_fallback and near_enough and visible_enough
+
+	var rate := (1.0 / LOD_OPEN_DURATION) if want_open else (1.0 / 0.30)
+	lod_open_progress = move_toward(lod_open_progress, 1.0 if want_open else 0.0, maxf(delta, 0.0) * rate)
+
+	if not want_open and lod_open_progress <= 0.001:
+		lod_state = "closed_vortex"
+	elif lod_open_progress >= 0.999:
+		lod_state = "open_subviewport"
+	else:
+		lod_state = "opening"
+
+	_refresh_render_mode()
+	return {
+		"state": lod_state,
+		"progress": lod_open_progress,
+		"distance": last_viewer_distance,
+		"subviewport_updating": _sub_viewport != null and is_instance_valid(_sub_viewport) and _sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS,
+	}
+
+
 func _refresh_render_mode() -> void:
-	var can_use_vp := (
+	if _surface_mat == null:
+		return
+	var want_vp := (
 		subviewport_enabled
 		and DisplayServer.get_name() != "headless"
+		and is_inside_tree()
 		and is_placed
 		and linked_portal != null
+		and is_instance_valid(linked_portal)
 		and linked_portal.is_placed
-		and _sub_viewport != null
+		and lod_state != "closed_vortex"
 	)
-	if can_use_vp:
-		render_mode = "subviewport"
-		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-		_surface_mat.albedo_texture = _sub_viewport.get_texture()
-		_surface_mat.albedo_color = Color.WHITE
+	if want_vp and _ensure_subviewport():
+		var vp_tex := _sub_viewport.get_texture()
+		if vp_tex != null:
+			render_mode = "subviewport"
+			_sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			_surface_mat.albedo_texture = vp_tex
+			# 0.4초 열림 연출: 발광 볼텍스 색에서 선명한 투과 뷰로 블렌드
+			var g := clampf(synced_gamma, 0.5, 2.0)
+			var target_col := Color(g, g, g, 1.0)
+			_surface_mat.albedo_color = accent_color().lerp(target_col, clampf(lod_open_progress, 0.0, 1.0))
+			return
+	render_mode = "fallback_shader"
+	if _sub_viewport != null and is_instance_valid(_sub_viewport):
+		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_surface_mat.albedo_texture = null
+	var tint := accent_color()
+	if is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed:
+		_surface_mat.albedo_color = tint.lightened(0.25)
 	else:
-		render_mode = "fallback_shader"
-		if _sub_viewport != null:
-			_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		_surface_mat.albedo_texture = null
-		var tint := accent_color()
-		if is_placed and linked_portal != null and linked_portal.is_placed:
-			_surface_mat.albedo_color = tint.lightened(0.25)
-		else:
-			_surface_mat.albedo_color = tint.darkened(0.55)
+		_surface_mat.albedo_color = tint.darkened(0.55)
 
 
-func update_portal_camera(viewer_cam: Camera3D) -> Transform3D:
-	if not is_placed or linked_portal == null or not linked_portal.is_placed:
+func update_portal_camera(viewer_cam: Camera3D, base_vp_size := Vector2i(1280, 720)) -> Transform3D:
+	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
 		return Transform3D.IDENTITY
-	if viewer_cam == null:
+	if viewer_cam == null or not is_instance_valid(viewer_cam):
 		return Transform3D.IDENTITY
-	var cam_xf := PortalMathRef.compute_portal_camera_transform(
+	var params := PortalMathRef.compute_portal_camera_params(
 		viewer_cam.global_transform,
 		global_transform,
 		linked_portal.global_transform,
 		portal_scale,
-		linked_portal.portal_scale
+		linked_portal.portal_scale,
+		base_vp_size,
+		portal_res_scale
 	)
-	if _portal_cam != null:
+	last_near_clip = float(params["near_clip"])
+	last_viewport_size = params["viewport_size"]
+	var cam_xf: Transform3D = params["transform"]
+	if render_mode == "subviewport" and _portal_cam != null and is_instance_valid(_portal_cam):
 		_portal_cam.global_transform = cam_xf
-		_portal_cam.fov = viewer_cam.fov
+		_portal_cam.fov = synced_fov
+		_portal_cam.near = last_near_clip
+		if _sub_viewport != null and is_instance_valid(_sub_viewport) and _sub_viewport.size != last_viewport_size:
+			_sub_viewport.size = _safe_tex_size(last_viewport_size)
 	return cam_xf
 
 
@@ -275,7 +402,7 @@ func _process(delta: float) -> void:
 		var pulse := 2.0 + 0.55 * sin(_pulse_time * 4.5)
 		_frame_mat.emission_energy_multiplier = pulse
 	if render_mode == "fallback_shader" and _surface_mat != null and is_placed:
-		var linked_ok := linked_portal != null and linked_portal.is_placed
+		var linked_ok := linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed
 		var base := accent_color()
 		var bright := (0.65 + 0.22 * sin(_pulse_time * 5.2)) if linked_ok else 0.25
 		_surface_mat.albedo_color = base * Color(bright, bright, bright, 1.0)
@@ -289,7 +416,7 @@ func _physics_process(delta: float) -> void:
 		else:
 			_cooldowns[id] = rem
 
-	if not is_placed or linked_portal == null or not linked_portal.is_placed:
+	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
 		return
 
 	var to_remove: Array = []
@@ -307,7 +434,7 @@ func _physics_process(delta: float) -> void:
 
 
 func _on_body_entered(body: Node3D) -> void:
-	if not is_placed or linked_portal == null or not linked_portal.is_placed:
+	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
 		return
 	if not body.has_method("get_portal_state"):
 		return
@@ -332,12 +459,10 @@ func _check_and_teleport(body: Node3D) -> bool:
 	var body_vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var entity_scale: float = float(state.get("scale", 1.0))
 
-	# 포탈 로컬 좌표로 접근 여부 판정
 	var local := global_transform.basis.transposed() * (body_pos - global_position)
 	var dim := PortalMathRef.portal_dimensions(portal_scale)
 	if absf(local.x) > dim.x * 0.55 or absf(local.y) > dim.y * 0.58:
 		return false
-	# 포탈 면에 충분히 가까워졌고 안쪽으로 이동 중이거나 겹친 경우
 	var approach_vel := body_vel.dot(global_transform.basis.z)
 	var close_enough := local.z <= maxf(0.45 * entity_scale, 0.32) and local.z >= -0.95
 	if not close_enough:
@@ -353,9 +478,8 @@ func _check_and_teleport(body: Node3D) -> bool:
 	return teleport_body_now(body)
 
 
-## 테스트 또는 트리거에서 즉시 포탈 통과를 실행한다.
 func teleport_body_now(body: Node3D) -> bool:
-	if not is_placed or linked_portal == null or not linked_portal.is_placed:
+	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
 		return false
 	if not body.has_method("get_portal_state") or not body.has_method("apply_portal_teleport"):
 		return false

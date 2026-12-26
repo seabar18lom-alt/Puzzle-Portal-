@@ -284,8 +284,8 @@ static func _stage_06() -> Dictionary:
 		"act": 2,
 		"code": "2-2",
 		"title": "중량 저울",
-		"theme": "큐브 크기 확대 (10kg → 80kg) · 중량 발판",
-		"hint": "1.0x 파란 포탈과 2.0x 주황 포탈을 벽에 설치하고, 큐브(10kg)를 파란 포탈에 밀어 넣어 2.0x(80kg)로 키운 뒤 45kg 발판에 올리세요.",
+		"theme": "무게 불변 규칙 (50kg 중량 기물 · 포탈 이동)",
+		"hint": "포탈로 크기가 변해도 무게는 불변입니다. 50kg 중량 기물을 포탈로 통과시켜 45kg 발판 위로 옮겨 보안 게이트를 여세요.",
 		"room_bounds": Vector3(15.0, 8.5, 20.0),
 		"spawn": Vector3(0.0, 0.05, 7.6),
 		"spawn_yaw": 0.0,
@@ -293,7 +293,7 @@ static func _stage_06() -> Dictionary:
 		"exit": {"pos": Vector3(0.0, 0.05, -7.8), "min_scale": 0.0, "max_scale": 99.0},
 		"blocks": blocks,
 		"cubes": [
-			{"id": "c1", "pos": Vector3(-2.8, 0.7, 4.2), "scale": 1.0, "base_mass": 10.0},
+			{"id": "c1", "pos": Vector3(-2.8, 0.7, 4.2), "scale": 1.0, "base_mass": 50.0, "origin_kind": "heavy_prop", "display_name": "철제 중량 블록"},
 		],
 		"plates": [
 			{"id": "p1", "pos": Vector3(3.5, 0.0, -1.0), "required_mass": 45.0, "size": Vector2(2.8, 2.8)},
@@ -418,8 +418,8 @@ static func _stage_10() -> Dictionary:
 		"act": 3,
 		"code": "3-2",
 		"title": "작은 틈, 무거운 문",
-		"theme": "큐브 포탈 추출 + 2.0x 확대 가압",
-		"hint": "유리 너머 보관실 벽에 포탈을 열어 큐브를 메인 홀로 꺼낸 뒤, 1.0x→2.0x 포탈로 큐브를 80kg까지 키워 45kg 발판을 누르세요.",
+		"theme": "큐브 포탈 축소 추출 · 무게 불변(50kg) 가압",
+		"hint": "보관실의 50kg 큐브는 0.5x로 축소해도 무게가 50kg 그대로입니다. 포탈로 추출해 45kg 발판을 누르세요.",
 		"room_bounds": Vector3(16.0, 8.5, 22.0),
 		"spawn": Vector3(3.0, 0.05, 8.0),
 		"spawn_yaw": 0.0,
@@ -427,7 +427,7 @@ static func _stage_10() -> Dictionary:
 		"exit": {"pos": Vector3(0.0, 0.05, -9.0), "min_scale": 0.0, "max_scale": 99.0},
 		"blocks": blocks,
 		"cubes": [
-			{"id": "c1", "pos": Vector3(-5.2, 0.7, 3.2), "scale": 1.0, "base_mass": 10.0},
+			{"id": "c1", "pos": Vector3(-5.2, 0.7, 3.2), "scale": 1.0, "base_mass": 50.0, "origin_kind": "heavy_prop", "display_name": "철제 중량 큐브"},
 		],
 		"plates": [
 			{"id": "p1", "pos": Vector3(4.2, 0.0, -2.2), "required_mass": 45.0, "size": Vector2(2.8, 2.8)},
@@ -450,7 +450,7 @@ static func _stage_11() -> Dictionary:
 	blocks.append({"pos": Vector3(7.85, -3.0, -0.5), "size": Vector3(0.3, 5.5, 5.5), "portalable": true, "kind": "wall"})
 	# 도착 데크 (z: -14 ~ -5, y=0)
 	blocks.append({"pos": Vector3(0.0, -0.5, -9.5), "size": Vector3(16.0, 1.0, 9.0), "portalable": false, "kind": "floor"})
-	# 출발 구역 좌/우 대형 포탈 패널 (큐브 확대용 + 발사 벽)
+	# 출발 구역 좌/우 대형 포탈 패널 (발사 벽)
 	blocks.append({"pos": Vector3(-7.85, 3.6, 8.8), "size": Vector3(0.3, 6.6, 6.6), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(7.85, 3.6, 8.8), "size": Vector3(0.3, 6.6, 6.6), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(0.0, 4.5, 13.6), "size": Vector3(6.6, 6.6, 0.3), "portalable": true, "kind": "wall"})
@@ -463,8 +463,8 @@ static func _stage_11() -> Dictionary:
 		"act": 3,
 		"code": "3-3",
 		"title": "베일의 시험장",
-		"theme": "큐브 확대(80kg) + 바닥→벽 운동량 도약 복합",
-		"hint": "먼저 큐브를 2.0x(80kg)로 키워 45kg 발판에 올려 반대편 게이트를 여세요. 그다음 바닥 포탈→뒤쪽 벽 포탈로 심연을 건너 출구로 향하세요.",
+		"theme": "중량 기물(50kg) 포탈 이동 + 바닥→벽 운동량 도약 복합",
+		"hint": "50kg 중량 기물을 포탈로 45kg 발판 위에 옮겨 반대편 게이트를 여세요. 그다음 바닥 포탈→뒤쪽 벽 포탈로 심연을 건너 출구로 향하세요.",
 		"room_bounds": Vector3(16.0, 10.5, 28.0),
 		"spawn": Vector3(0.0, 0.05, 10.5),
 		"spawn_yaw": 0.0,
@@ -472,7 +472,7 @@ static func _stage_11() -> Dictionary:
 		"exit": {"pos": Vector3(0.0, 0.05, -12.2), "min_scale": 0.0, "max_scale": 99.0},
 		"blocks": blocks,
 		"cubes": [
-			{"id": "c1", "pos": Vector3(-3.5, 0.7, 8.0), "scale": 1.0, "base_mass": 10.0},
+			{"id": "c1", "pos": Vector3(-3.5, 0.7, 8.0), "scale": 1.0, "base_mass": 50.0, "origin_kind": "heavy_prop", "display_name": "철제 중량 블록"},
 		],
 		"plates": [
 			{"id": "p1", "pos": Vector3(4.0, 0.0, 6.8), "required_mass": 45.0, "size": Vector2(2.8, 2.8)},
@@ -501,7 +501,7 @@ static func _stage_12() -> Dictionary:
 		"code": "3-4",
 		"title": "중앙 통제실 · 청출어람",
 		"theme": "최종 이중 중량 잠금 + 중앙 코어 도달 (엔딩 룸)",
-		"hint": "큐브 1은 왼쪽 발판(8kg)에, 큐브 2는 2.0x(80kg)로 키워 오른쪽 중량 발판(45kg)에 올리세요. 보안 게이트가 열리면 2.0x로 커지거나 포탈을 이용해 중앙 통제 코어에 도달하세요.",
+		"hint": "일반 큐브(10kg)는 왼쪽 발판(8kg)에, 중량 블록(50kg)은 포탈로 오른쪽 중량 발판(45kg)에 올리세요. 보안 게이트가 열리면 2.0x로 커지거나 포탈을 이용해 중앙 통제 코어에 도달하세요.",
 		"room_bounds": Vector3(18.0, 11.0, 26.0),
 		"spawn": Vector3(0.0, 0.05, 9.8),
 		"spawn_yaw": 0.0,
@@ -510,7 +510,7 @@ static func _stage_12() -> Dictionary:
 		"blocks": blocks,
 		"cubes": [
 			{"id": "c1", "pos": Vector3(-4.2, 0.7, 5.5), "scale": 1.0, "base_mass": 10.0},
-			{"id": "c2", "pos": Vector3(4.2, 0.7, 5.5), "scale": 1.0, "base_mass": 10.0},
+			{"id": "c2", "pos": Vector3(4.2, 0.7, 5.5), "scale": 1.0, "base_mass": 50.0, "origin_kind": "heavy_prop", "display_name": "철제 중량 블록"},
 		],
 		"plates": [
 			{"id": "p1", "pos": Vector3(-4.5, 0.0, -0.8), "required_mass": 8.0, "size": Vector2(2.4, 2.4)},

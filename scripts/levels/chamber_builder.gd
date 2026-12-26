@@ -136,11 +136,17 @@ func build_stage(data: Dictionary, shadows_enabled := true, editor_mode := false
 
 	for c_cfg in stage_data.get("cubes", []):
 		var cube: GrabbableCube = CubeScript.new()
+		var col_v: Variant = c_cfg.get("color", Color("#3ec8ff"))
+		var col_c: Color = Color(str(col_v)) if col_v is String else (col_v as Color if col_v is Color else Color("#3ec8ff"))
 		cube.setup(
 			str(c_cfg.get("id", "c1")),
 			c_cfg.get("pos", Vector3(0.0, 1.0, 0.0)),
 			float(c_cfg.get("scale", 1.0)),
-			float(c_cfg.get("base_mass", 10.0))
+			float(c_cfg.get("base_mass", 10.0)),
+			str(c_cfg.get("shape", "cube")),
+			str(c_cfg.get("origin_kind", "world_prop")),
+			col_c,
+			str(c_cfg.get("display_name", ""))
 		)
 		var c_uid := str(c_cfg.get("uid", ""))
 		if not c_uid.is_empty():
@@ -477,3 +483,81 @@ func _has_floor_under(point: Vector3) -> bool:
 			if top_y <= local_pt.y + 0.25 and top_y >= local_pt.y - 2.2:
 				return true
 	return false
+
+
+## 런타임에 인벤토리 아이템이나 개발자 스폰 기물을 동적으로 생성한다.
+func spawn_dynamic_prop(cfg: Dictionary) -> GrabbableCube:
+	var obj_root := get_node_or_null("Objects")
+	if obj_root == null:
+		obj_root = Node3D.new()
+		obj_root.name = "Objects"
+		add_child(obj_root)
+	var cube: GrabbableCube = CubeScript.new()
+	var col_v: Variant = cfg.get("color", "#3ec8ff")
+	var col_c: Color = Color(str(col_v)) if col_v is String else (col_v as Color if col_v is Color else Color("#3ec8ff"))
+	var sc := float(cfg.get("scale", cfg.get("original_scale", 0.35)))
+	var bm := float(cfg.get("mass", cfg.get("base_mass", 0.25)))
+	cube.setup(
+		str(cfg.get("id", "dyn_%d" % (cubes.size() + 1))),
+		cfg.get("pos", Vector3(0.0, 1.5, 0.0)),
+		sc,
+		bm,
+		str(cfg.get("shape", "cube")),
+		str(cfg.get("origin_kind", "inventory_item")),
+		col_c,
+		str(cfg.get("name", cfg.get("display_name", "")))
+	)
+	cube.original_scale = float(cfg.get("original_scale", sc))
+	cube.inventory_item_meta = cfg.duplicate(true)
+	obj_root.add_child(cube)
+	cubes.append(cube)
+	return cube
+
+
+## F1 개발자 패널 [상호작용 테스트] 및 압력판↔개폐문 연결 끊김/미개방 진단.
+func diagnose_interactions() -> Dictionary:
+	var plate_map := {}
+	for p in plates:
+		plate_map[p.plate_id] = p
+
+	var warnings: Array[String] = []
+	var gate_results: Array[Dictionary] = []
+
+	for g in gates:
+		var missing: Array[String] = []
+		for pid in g.required_plates:
+			if not plate_map.has(pid):
+				missing.append(pid)
+				warnings.append("연결 끊김: 개폐문 '%s' → 없는 압력판 '%s'" % [g.gate_id, pid])
+
+		# 자동 작동 시뮬레이션: 연결된 모든 압력판을 일시 활성화해 게이트 개방 여부 검증
+		var was_open := g.is_open
+		for pid in g.required_plates:
+			if plate_map.has(pid):
+				g.set_plate_active(pid, true)
+		var opened_on_test := g.is_open
+		if not opened_on_test and not g.required_plates.is_empty():
+			warnings.append("미개방 경고: 개폐문 '%s'이 연결된 압력판 활성화에도 열리지 않음" % g.gate_id)
+		# 원상 복구
+		g.reset_gate()
+		for p in plates:
+			if p.is_active:
+				g.set_plate_active(p.plate_id, true)
+
+		gate_results.append({
+			"gate_id": g.gate_id,
+			"required_plates": g.required_plates.duplicate(),
+			"missing_plates": missing,
+			"opened_on_test": opened_on_test,
+			"was_open": was_open,
+		})
+
+	return {
+		"ok": warnings.is_empty(),
+		"plates": plates.size(),
+		"gates": gates.size(),
+		"cubes": cubes.size(),
+		"gate_results": gate_results,
+		"warnings": warnings,
+	}
+

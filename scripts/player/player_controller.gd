@@ -1,17 +1,25 @@
 class_name PlayerController
 extends CharacterBody3D
-## 진정한 1인칭 3D 플레이어 컨트롤러 (CharacterBody3D + Camera3D).
-## PC(WASD/Space/마우스 포인터락/E)와 모바일(가상 스틱/우측 드래그/버튼)을 동일 파이프라인으로 처리한다.
+## 진정한 1인칭 3D 플레이어 컨트롤러 (CharacterBody3D + Camera3D) — v1.1.1.
+## - 손·팔·발사기 뷰모델 제거 (순수 1인칭 시점 + 발사 반동/플래시 피드백)
+## - 앉기/웅크리기(C, 천장 막힘 시 일어나기 보류), 달리기(Shift, 홀드/토글)
+## - F 물체 잡기/놓기/던지기 + 원래 크기 인벤토리 회수 + 무거운 기물(heavy_prop) 잡기/밀기 거부
+## - F1 개발자 모드 노클립(noclip_enabled) 및 무적(god_mode) 지원
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 
 signal scale_changed(new_scale: float, physics: Dictionary)
 signal jumped()
 signal grab_changed(cube: Node3D)
+signal action_feedback(msg: String)
+signal item_recovered_to_inventory(item_meta: Dictionary)
 signal fell_out_of_world()
 
 const GRAVITY_STRENGTH := 20.0
 const KILL_Y := -18.0
+const CROUCH_HEIGHT_RATIO := 0.58
+const SPRINT_MULT := 1.45
+const CROUCH_SPEED_MULT := 0.55
 
 var entity_scale: float = 1.0
 var current_mass: float = PortalMathRef.BASE_PLAYER_MASS
@@ -23,24 +31,35 @@ var hold_distance: float = 2.1
 var yaw: float = 0.0
 var pitch: float = 0.0
 var roll_offset: float = 0.0
+var recoil_pitch: float = 0.0
 var gravity_dir: Vector3 = Vector3.DOWN
 
-var mouse_sensitivity: float = 0.22
-var touch_sensitivity: float = 0.32
+var mouse_sensitivity: float = 0.25
+var touch_sensitivity: float = 0.35
 var invert_y: bool = false
+var look_smoothing: bool = false
+var sprint_mode: String = "hold" # hold | toggle
 var controls_enabled: bool = false
+
+# 이동 상태 (앉기 · 달리기 · 개발자 노클립/무적)
+var is_crouching: bool = false
+var _want_crouch: bool = false
+var is_sprinting: bool = false
+var _sprint_toggled: bool = false
+var noclip_enabled: bool = false
+var god_mode: bool = false
 
 ## 모바일 가상 입력 상태
 var virtual_move: Vector2 = Vector2.ZERO
 var _queued_jump: bool = false
 var _coyote_timer: float = 0.0
+var _smooth_dx: float = 0.0
+var _smooth_dy: float = 0.0
 
 var head_pivot: Node3D
 var camera: Camera3D
 var hold_point: Marker3D
 var collider: CollisionShape3D
-var gun_pivot: Node3D
-var gun_ring_mat: StandardMaterial3D
 var held_cube: Node3D = null
 
 
@@ -81,46 +100,22 @@ func _build_rig() -> void:
 	hold_point.position = Vector3(0.0, -0.08, -hold_distance)
 	camera.add_child(hold_point)
 
-	_build_portal_emitter_viewmodel()
+
+func trigger_fire_recoil(kick_deg := 2.2) -> void:
+	recoil_pitch = clampf(recoil_pitch + deg_to_rad(kick_deg), 0.0, deg_to_rad(6.0))
+	_apply_camera_rotation()
 
 
-func _build_portal_emitter_viewmodel() -> void:
-	gun_pivot = Node3D.new()
-	gun_pivot.name = "PortalEmitterView"
-	gun_pivot.position = Vector3(0.30, -0.26, -0.46)
-	camera.add_child(gun_pivot)
-
-	var body_mesh := MeshInstance3D.new()
-	var body_box := BoxMesh.new()
-	body_box.size = Vector3(0.11, 0.11, 0.34)
-	body_mesh.mesh = body_box
-	var body_mat := StandardMaterial3D.new()
-	body_mat.albedo_color = Color(0.16, 0.20, 0.28)
-	body_mat.metallic = 0.65
-	body_mat.roughness = 0.28
-	body_mesh.material_override = body_mat
-	gun_pivot.add_child(body_mesh)
-
-	var ring := MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.045
-	torus.outer_radius = 0.068
-	ring.mesh = torus
-	ring.rotation.x = PI * 0.5
-	ring.position = Vector3(0.0, 0.0, -0.18)
-	gun_ring_mat = StandardMaterial3D.new()
-	gun_ring_mat.albedo_color = Color("#3ec8ff")
-	gun_ring_mat.emission_enabled = true
-	gun_ring_mat.emission = Color("#3ec8ff")
-	gun_ring_mat.emission_energy_multiplier = 2.0
-	ring.material_override = gun_ring_mat
-	gun_pivot.add_child(ring)
+func set_camera_fov(fov_deg: float) -> void:
+	if camera != null:
+		camera.fov = clampf(fov_deg, 60.0, 120.0)
 
 
-func set_emitter_accent(col: Color) -> void:
-	if gun_ring_mat != null:
-		gun_ring_mat.albedo_color = col
-		gun_ring_mat.emission = col
+func set_noclip(enabled: bool) -> void:
+	noclip_enabled = enabled
+	if collider != null:
+		collider.disabled = enabled
+	velocity = Vector3.ZERO
 
 
 func reset_at(spawn_pos: Vector3, spawn_yaw_deg: float = 0.0, start_scale: float = 1.0) -> void:
@@ -128,6 +123,11 @@ func reset_at(spawn_pos: Vector3, spawn_yaw_deg: float = 0.0, start_scale: float
 	velocity = Vector3.ZERO
 	gravity_dir = Vector3.DOWN
 	roll_offset = 0.0
+	recoil_pitch = 0.0
+	is_crouching = false
+	_want_crouch = false
+	is_sprinting = false
+	_sprint_toggled = false
 	virtual_move = Vector2.ZERO
 	_queued_jump = false
 	global_position = spawn_pos
@@ -145,40 +145,108 @@ func set_entity_scale(new_scale: float) -> void:
 	jump_velocity = float(phys["jump_velocity"])
 	grab_range = float(phys["grab_range"])
 	hold_distance = float(phys["hold_distance"])
+	_apply_stance_dimensions()
+	emit_signal("scale_changed", entity_scale, phys)
 
+
+func _apply_stance_dimensions() -> void:
+	var phys := PortalMathRef.player_physics_for_scale(entity_scale)
+	var mult := CROUCH_HEIGHT_RATIO if is_crouching else 1.0
 	if collider != null and collider.shape is CapsuleShape3D:
 		var cap: CapsuleShape3D = collider.shape
-		var h := float(phys["height"])
+		var h := float(phys["height"]) * mult
 		var r := float(phys["radius"])
 		cap.radius = r
 		cap.height = maxf(h, r * 2.05)
 		collider.position = Vector3(0.0, cap.height * 0.5, 0.0)
-
 	if head_pivot != null:
-		head_pivot.position = Vector3(0.0, float(phys["eye_height"]), 0.0)
+		head_pivot.position = Vector3(0.0, float(phys["eye_height"]) * mult, 0.0)
 	if hold_point != null:
 		hold_point.position = Vector3(0.0, -0.06 * entity_scale, -hold_distance)
-	if gun_pivot != null:
-		var gs := clampf(entity_scale, 0.55, 1.45)
-		gun_pivot.scale = Vector3.ONE * gs
-		gun_pivot.position = Vector3(0.30 * gs, -0.26 * gs, -0.46 * gs)
 
-	emit_signal("scale_changed", entity_scale, phys)
+
+func get_current_height() -> float:
+	var phys := PortalMathRef.player_physics_for_scale(entity_scale)
+	return float(phys["height"]) * (CROUCH_HEIGHT_RATIO if is_crouching else 1.0)
+
+
+func set_crouch_desired(want: bool) -> bool:
+	_want_crouch = want
+	if want:
+		if not is_crouching:
+			is_crouching = true
+			_apply_stance_dimensions()
+		return true
+	else:
+		return try_stand_up()
+
+
+func toggle_crouch() -> bool:
+	return set_crouch_desired(not _want_crouch)
+
+
+## 천장이 막혀 있으면 일어서기를 보류한다.
+func can_stand_up() -> bool:
+	if not is_crouching:
+		return true
+	if get_world_3d() == null or get_world_3d().direct_space_state == null:
+		return true
+	var phys := PortalMathRef.player_physics_for_scale(entity_scale)
+	var stand_h := float(phys["height"])
+	var crouch_h := stand_h * CROUCH_HEIGHT_RATIO
+	var from := global_position + Vector3(0.0, crouch_h * 0.9, 0.0)
+	var to := global_position + Vector3(0.0, stand_h + 0.06, 0.0)
+	var q := PhysicsRayQueryParameters3D.create(from, to, 1)
+	q.exclude = [get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	return hit.is_empty()
+
+
+func try_stand_up() -> bool:
+	if not is_crouching:
+		return true
+	if not can_stand_up():
+		return false
+	is_crouching = false
+	_apply_stance_dimensions()
+	return true
+
+
+func handle_sprint_press() -> void:
+	if sprint_mode == "toggle":
+		_sprint_toggled = not _sprint_toggled
+
+
+func _evaluate_sprint(move_vec: Vector2) -> bool:
+	if is_crouching or move_vec.length_squared() < 0.01:
+		if sprint_mode == "toggle" and move_vec.length_squared() < 0.01:
+			_sprint_toggled = false
+		return false
+	if sprint_mode == "toggle":
+		return _sprint_toggled
+	return InputMap.has_action(&"pp_sprint") and Input.is_action_pressed(&"pp_sprint")
 
 
 func apply_look_delta(delta_x: float, delta_y: float, is_touch := false) -> void:
+	var dx := delta_x
+	var dy := delta_y
+	if look_smoothing:
+		_smooth_dx = lerpf(_smooth_dx, dx, 0.45)
+		_smooth_dy = lerpf(_smooth_dy, dy, 0.45)
+		dx = _smooth_dx
+		dy = _smooth_dy
 	var sens := touch_sensitivity if is_touch else mouse_sensitivity
 	var scale_factor := 0.0085 if is_touch else 0.009
-	yaw -= delta_x * sens * scale_factor
+	yaw -= dx * sens * scale_factor
 	var y_sign := 1.0 if invert_y else -1.0
-	pitch = clampf(pitch + delta_y * sens * scale_factor * y_sign, deg_to_rad(-84.0), deg_to_rad(84.0))
+	pitch = clampf(pitch + dy * sens * scale_factor * y_sign, deg_to_rad(-84.0), deg_to_rad(84.0))
 	_apply_camera_rotation()
 
 
 func _apply_camera_rotation() -> void:
 	rotation = Vector3(0.0, yaw, 0.0)
 	if head_pivot != null:
-		head_pivot.rotation = Vector3(pitch, 0.0, roll_offset)
+		head_pivot.rotation = Vector3(clampf(pitch + recoil_pitch, deg_to_rad(-86.0), deg_to_rad(86.0)), 0.0, roll_offset)
 
 
 func request_jump() -> void:
@@ -205,13 +273,35 @@ func _physics_process(delta: float) -> void:
 	if not controls_enabled:
 		return
 
-	# 카메라 롤 부드러운 수평 안정화
-	if absf(roll_offset) > 0.001:
+	# 보류된 일어서기 재검사
+	if is_crouching and not _want_crouch:
+		try_stand_up()
+
+	if absf(roll_offset) > 0.001 or recoil_pitch > 0.0005:
 		roll_offset = move_toward(roll_offset, 0.0, delta * 6.0)
+		recoil_pitch = move_toward(recoil_pitch, 0.0, delta * 14.0)
 		_apply_camera_rotation()
-	# 중력 방향 안정화
 	if gravity_dir.distance_to(Vector3.DOWN) > 0.001:
 		gravity_dir = gravity_dir.lerp(Vector3.DOWN, minf(1.0, delta * 8.0)).normalized()
+
+	var input_vec := get_move_input_vector()
+	is_sprinting = _evaluate_sprint(input_vec)
+
+	# 개발자 노클립 비행 모드
+	if noclip_enabled:
+		var fly_dir := (camera.global_transform.basis * Vector3(input_vec.x, 0.0, input_vec.y))
+		var vert := 0.0
+		if Input.is_key_pressed(KEY_SPACE):
+			vert += 1.0
+		if Input.is_key_pressed(KEY_CTRL):
+			vert -= 1.0
+		fly_dir += Vector3(0.0, vert, 0.0)
+		if fly_dir.length_squared() > 0.001:
+			fly_dir = fly_dir.normalized()
+		var fly_speed := move_speed * (2.2 if is_sprinting else 1.5)
+		global_position += fly_dir * fly_speed * delta
+		_update_held_cube(delta)
+		return
 
 	var grounded := is_on_floor()
 	if grounded:
@@ -223,23 +313,26 @@ func _physics_process(delta: float) -> void:
 	var want_jump := _queued_jump or (InputMap.has_action(&"pp_jump") and Input.is_action_just_pressed(&"pp_jump"))
 	_queued_jump = false
 	if want_jump and _coyote_timer > 0.0:
-		velocity.y = jump_velocity
+		velocity.y = jump_velocity * (0.82 if is_crouching else 1.0)
 		_coyote_timer = 0.0
 		emit_signal("jumped")
 
-	var input_vec := get_move_input_vector()
 	var basis_yaw := Basis(Vector3.UP, yaw)
 	var wish_dir := (basis_yaw * Vector3(input_vec.x, 0.0, input_vec.y))
 	wish_dir.y = 0.0
 	if wish_dir.length_squared() > 0.0001:
 		wish_dir = wish_dir.normalized()
 
+	var eff_speed := move_speed
+	if is_crouching:
+		eff_speed *= CROUCH_SPEED_MULT
+	elif is_sprinting:
+		eff_speed *= SPRINT_MULT
+
 	var accel := 14.0 if grounded else 4.2
-	var target_vx := wish_dir.x * move_speed
-	var target_vz := wish_dir.z * move_speed
 	if wish_dir.length_squared() > 0.0001:
-		velocity.x = lerpf(velocity.x, target_vx, minf(1.0, accel * delta))
-		velocity.z = lerpf(velocity.z, target_vz, minf(1.0, accel * delta))
+		velocity.x = lerpf(velocity.x, wish_dir.x * eff_speed, minf(1.0, accel * delta))
+		velocity.z = lerpf(velocity.z, wish_dir.z * eff_speed, minf(1.0, accel * delta))
 	elif grounded:
 		velocity.x = lerpf(velocity.x, 0.0, minf(1.0, 12.0 * delta))
 		velocity.z = lerpf(velocity.z, 0.0, minf(1.0, 12.0 * delta))
@@ -247,7 +340,7 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 	_update_held_cube(delta)
 
-	if global_position.y < KILL_Y:
+	if not god_mode and global_position.y < KILL_Y:
 		emit_signal("fell_out_of_world")
 
 
@@ -280,11 +373,61 @@ func toggle_grab() -> bool:
 		return false
 	var obj: Object = hit.get("collider", null)
 	if obj != null and obj.has_method("set_held"):
+		if obj.has_method("can_grab") and not bool(obj.can_grab()):
+			emit_signal("action_feedback", "무거운 원래 대형 기물은 들거나 밀 수 없습니다 — 포탈로 이동하세요")
+			return false
 		held_cube = obj as Node3D
 		held_cube.set_held(true)
 		emit_signal("grab_changed", held_cube)
 		return true
 	return false
+
+
+func throw_held_cube(throw_speed := 12.5) -> bool:
+	if held_cube == null or not is_instance_valid(held_cube):
+		return false
+	var cube_ref := held_cube
+	held_cube = null
+	var dir := -camera.global_transform.basis.z if camera != null else -global_transform.basis.z
+	var throw_vel := dir.normalized() * throw_speed + Vector3(0.0, 2.2, 0.0)
+	if cube_ref.has_method("apply_throw"):
+		cube_ref.apply_throw(throw_vel)
+	elif cube_ref.has_method("set_held"):
+		cube_ref.set_held(false)
+		if cube_ref is RigidBody3D:
+			(cube_ref as RigidBody3D).linear_velocity = throw_vel
+	emit_signal("grab_changed", null)
+	return true
+
+
+## 인벤토리 출처 아이템이 원래 크기로 축소된 경우에만 회수 허용.
+func try_recover_aimed_or_held() -> Dictionary:
+	var target: Node3D = held_cube
+	if target == null:
+		var hit := cast_aim_ray(grab_range, 4)
+		if not hit.is_empty() and hit.get("collider", null) is Node3D:
+			target = hit["collider"] as Node3D
+	if target == null or not target.has_method("can_recover_to_inventory"):
+		return {"ok": false, "reason": "회수할 아이템이 없습니다"}
+	if not bool(target.can_recover_to_inventory()):
+		var origin := str(target.get("origin_kind"))
+		var msg := "원래 큰 기물은 인벤토리로 회수할 수 없습니다" if origin != "inventory_item" else "원래 크기(%.2fx)로 축소해야 회수할 수 있습니다" % float(target.get("original_scale"))
+		emit_signal("action_feedback", msg)
+		return {"ok": false, "reason": msg}
+	if held_cube == target:
+		drop_held_cube()
+	var meta: Dictionary = target.get("inventory_item_meta") if target.get("inventory_item_meta") is Dictionary else {}
+	if meta.is_empty():
+		meta = {
+			"id": str(target.get("cube_id")),
+			"name": str(target.get("display_name")),
+			"shape": str(target.get("shape_kind")),
+			"mass": float(target.get("base_mass")),
+			"original_scale": float(target.get("original_scale")),
+		}
+	target.queue_free()
+	emit_signal("item_recovered_to_inventory", meta)
+	return {"ok": true, "item": meta}
 
 
 func drop_held_cube() -> void:
@@ -314,8 +457,8 @@ func _update_held_cube(delta: float) -> void:
 
 
 func get_portal_state() -> Dictionary:
-	var phys := PortalMathRef.player_physics_for_scale(entity_scale)
-	var center := global_position + Vector3(0.0, float(phys["height"]) * 0.5, 0.0)
+	var h := get_current_height()
+	var center := global_position + Vector3(0.0, h * 0.5, 0.0)
 	var fwd := -camera.global_transform.basis.z if camera != null else -global_transform.basis.z
 	var up := camera.global_transform.basis.y if camera != null else Vector3.UP
 	return {
@@ -331,14 +474,13 @@ func get_portal_state() -> Dictionary:
 func apply_portal_teleport(res: Dictionary) -> void:
 	var new_scale: float = float(res.get("scale", entity_scale))
 	set_entity_scale(new_scale)
-	var phys := PortalMathRef.player_physics_for_scale(new_scale)
+	var h := get_current_height()
 	var center_pos: Vector3 = res.get("position", global_position)
 	var exit_normal: Vector3 = res.get("exit_normal", Vector3.FORWARD)
-	# 바닥 포탈에서 나올 때는 발이 포탈 평면 바로 위에 서도록 보정
 	if exit_normal.y > 0.7:
 		global_position = center_pos
 	else:
-		global_position = center_pos - Vector3(0.0, float(phys["height"]) * 0.5, 0.0)
+		global_position = center_pos - Vector3(0.0, h * 0.5, 0.0)
 	velocity = res.get("velocity", velocity)
 	yaw = float(res.get("yaw", yaw))
 	pitch = float(res.get("pitch", pitch))
