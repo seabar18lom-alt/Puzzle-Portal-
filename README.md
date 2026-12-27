@@ -1,9 +1,9 @@
-# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.2.2 — 1인칭 3D + 창작모드
+# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.2.3 — 1인칭 3D + 창작모드
 
 **색 통일 포탈의 크기 비율(`0.5x ~ 2.0x`)**에 따라 통과한 플레이어·사물의 **크기·이동속도·점프력**이 물리적으로 변환되는 **진짜 1인칭 3D 퍼즐 게임**입니다. (무게 `kg`는 포탈 통과 시 불변)
 
 - 엔진: **Godot 4.7.2** (GDScript · 3D `CharacterBody3D` + `Camera3D` + 거리 LOD `SubViewport` 포탈 투과 · GL Compatibility)
-- 버전: **v1.2.2** — **월드 상시 라벨 제거 · Tab(꾹 누르기) 조준 정보 통합(기물·포탈·발판·출구) · 정보 숫자 정합 · HDRI(스튜디오 삼각대) 배경 노출 수정** + v1.2.1 기능 전체 유지
+- 버전: **v1.2.3** — **비스듬한 시선에서 포탈 화면 검은 잘림(삼각형) 근본 수정 — near 축소 + 출구 평면 프래그먼트 클리핑** + v1.2.2 기능 전체 유지
 - 플랫폼: **Windows 64비트 EXE** · **Android APK (디버그 서명)** — GitHub Actions 자동 검증·빌드·릴리스
 - 기존 2D/2.5D 사이드뷰 버전(`v0.1.0 ~ v0.3.0`)은 Git 태그 `v0.3.0` 및 [`docs/legacy-2d/`](docs/legacy-2d/README.md)에 보존되어 있습니다.
 
@@ -21,7 +21,8 @@
 3. **포탈 GPU 보호 · 7m 거리 LOD · 배율 시야 보정**
    - 재귀 깊이 `1` 제한, `SubViewport` 해상도 기본 `0.5x`(`0.25x/0.5x/1.0x`), 저FPS 자동 폴백 지원.
    - 기본 `7.0m` 밖이거나 시야/벽 뒤일 때는 발광 볼텍스 + `UPDATE_DISABLED`로 GPU 부하를 0으로 줄이고, `7m` 진입 시 `0.4초` 열림 연출과 함께 `SubViewport`를 활성화합니다.
-   - 큰 문→작은 문(`0.1x~0.5x`) 통과 시 출구 배율 기준 `near_clip`·최소 이격 거리 보정과 최소 `256px` 뷰포트 해상도를 보장합니다.
+   - 큰 문→작은 문(`0.1x~0.5x`) 통과 시 출구 배율 기준 최소 이격 거리 보정과 최소 `256px` 뷰포트 해상도를 보장합니다.
+   - **v1.2.3**: 포탈 가상 카메라의 `near`는 카메라–출구 평면 거리 이하의 작은 값으로 두고, 출구 포탈 평면 뒤의 호스트 벽·블록은 블록 셰이더의 평면 `discard`로 자릅니다. 비스듬히 봐도 방 바닥·벽이 near에 잘리지 않아 검은 삼각형이 생기지 않습니다.
 
 ---
 
@@ -46,6 +47,14 @@
 - **좌측 가상 스틱** 이동 · **우측 영역 드래그** 시점 회전
 - **우측 버튼**: 포탈(통일) · 배율 · `Q` 회수(바라보는 포탈만) · `F` 잡기/던지기 · `C` 앉기 토글 · 점프 · `Tab` 정보 · `X` 스킬 트리 · 리셋 · 메뉴
 - Android 첫 실행은 안정성을 위해 **안전 모드(`SubViewport OFF`, `MSAA 0`)**로 시작하며 설정 메뉴에서 자유롭게 전환할 수 있습니다.
+
+---
+
+## v1.2.3 포탈 화면 검은 잘림(삼각형) 근본 수정
+
+- **원인**: 포탈 가상 카메라의 `near` 평면을 출구 포탈의 가장 먼 모서리 거리 + 0.05m로 잡아 호스트 벽을 자르고 있었다. near 평면은 카메라 전방에 수직이라 비스듬히 볼 때 출구 포탈 평면과 나란하지 않아 가까운 모서리 쪽 **방 바닥·벽까지 함께 잘려** 배경색(`Color(0.03, 0.05, 0.09)`) 검은 삼각형이 드러났다(40° 사선 재현: 옛 near 3.502m vs 방 바닥점 2.830m).
+- **수정**: `near = min_clearance × 0.5`(0.01~0.25m, 항상 카메라–출구 평면 거리 이하)로 되돌리고, 호스트 벽·인접 블록은 타일·카본 셰이더의 `portal_clip_discard()`가 **출구 포탈 평면 뒤에서만** 프래그먼트 단위로 `discard`한다. 포탈 가상 카메라(평면 뒤)에만 적용되고 메인 카메라는 항상 평면 앞이어서 영향이 없다. `PortalManager`가 포탈 쌍 활성 시 두 출구 평면을 모든 블록 셰이더에 동기화하며 포탈이 없으면 클리핑을 끈다.
+- **검증**: 헤드리스 593 passed, 0 failed (v1.2.2 565 + v1.2.3 28), `--selftest` ALL OK. 25절에서 벽/바닥·배율 0.5~2.0x·비스듬한 시선 90케이스 방 안쪽 보존·호스트 벽 클리핑·3-3 실제 구성·셰이더 유니폼 동기화를 검증.
 
 ---
 
@@ -124,7 +133,7 @@ scripts/
     custom_stage_store.gd         user://custom_stages/ 및 res://levels/custom/ CRUD
     creative_editor.gd            1인칭 Noclip 비행 에디터·그리드 스냅·Undo/Redo
   portal/
-    portal_math.gd                3D 포탈 기저·무게 불변 스케일·재귀 1·배율 시야 near_clip·다단계 Bump 수학
+    portal_math.gd                3D 포탈 기저·무게 불변 스케일·재귀 1·배율 시야 near/평면 클리핑·다단계 Bump 수학
     portal_node.gd                7m 거리 LOD SubViewport + 문턱 충돌 예외 + 발광 볼텍스 폴백 + 안전 회수
     portal_manager.gd             통일 포탈 관리·Bump 배치·조준 Q 회수·고스트 프리뷰·저FPS 자동 폴백
   player/
@@ -138,10 +147,10 @@ scripts/
     ui_theme.gd / hud.gd / menu.gd / touch_controls.gd / editor_ui.gd
     crash_dialog.gd / debug_overlay.gd / dev_panel.gd
 tests/
-  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (565 checks)
+  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (593 checks)
 docs/
   legacy-2d/                      v0.1.0~v0.3.0 2D 버전 기록
-  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md / v1.2.0.md / v1.2.1.md / v1.2.2.md
+  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md / v1.2.0.md / v1.2.1.md / v1.2.2.md / v1.2.3.md
 ```
 
 ---
@@ -160,5 +169,5 @@ godot --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk
 
 ## 다운로드 · 라이선스
 
-- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.2.2-win64.exe` 또는 `PortalPuzzle-v1.2.2-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
+- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.2.3-win64.exe` 또는 `PortalPuzzle-v1.2.3-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
 - 외부 CC0/OFL 에셋 출처는 [`CREDITS.md`](CREDITS.md)를 참고하세요.

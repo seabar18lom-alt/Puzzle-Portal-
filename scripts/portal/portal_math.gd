@@ -214,17 +214,67 @@ static func compute_portal_camera_transform(
 	return Transform3D(out_basis, out_origin)
 
 
-## v1.2.1: 포탈 평면 클리핑 여유 — 가상 카메라 near 평면을 출구 포탈 평면보다 이만큼 더 앞에 둔다.
-## (포탈 표면이 벽면에서 0.025m 떠 있으므로 그보다 큰 값이어야 호스트 벽이 잘린다)
-const PORTAL_NEAR_PLANE_MARGIN := 0.05
+## v1.2.3: 포탈 평면 클리핑 — near 평면은 카메라 바로 앞의 작은 값으로 두고,
+## 출구 포탈 평면보다 뒤에 있는 블록 조각은 블록 셰이더의 평면 discard로 잘라낸다.
+## (near 평면은 카메라 전방에 수직이라 비스듬히 볼 때 출구 포탈 평면과 평행해지지 않는다.
+##  v1.2.1처럼 near를 출구 사각형의 가장 먼 모서리 거리로 밀면, 가까운 모서리 쪽 방 바닥·벽이
+##  near보다 가까워져 대각선으로 잘리고 BG_COLOR 검은 영역이 드러난다 → v1.2.3 근본 수정)
 const PORTAL_MIN_CLEARANCE := 0.02
+const PORTAL_NEAR_CLIP_MIN := 0.01
+const PORTAL_NEAR_CLIP_MAX := 0.25
+const PORTAL_CLIP_PLANE_EPSILON := 0.005
+const PORTAL_CLIP_CAMERA_EPSILON := 0.001
+
+## v1.2.3: 출구 포탈 평면을 셰이더용 vec4 평면식 (n.x, n.y, n.z, -n·origin)으로 반환한다.
+## 평면 앞(방 안쪽)은 양수, 평면 뒤(호스트 벽·블록 내부)는 음수다.
+static func portal_clip_plane_vec4(portal_xf: Transform3D) -> Vector4:
+	var n := portal_xf.basis.z.normalized()
+	return Vector4(n.x, n.y, n.z, -n.dot(portal_xf.origin))
+
+
+static func plane_signed_distance(plane: Vector4, point_world: Vector3) -> float:
+	return plane.x * point_world.x + plane.y * point_world.y + plane.z * point_world.z + plane.w
+
+
+## 블록 셰이더의 portal_clip_discard()와 같은 판정을 GDScript로 옮긴 것.
+## - cam_layers: 렌더 중인 카메라의 cull_mask(셰이더의 CAMERA_VISIBLE_LAYERS). 레이어 2(포탈 비주얼)를
+##   포함한 메인·에디터 카메라(cull_mask 1|2 = 3)는 절대 클리핑하지 않는다 — 플레이어가 포탈이 붙은 얇은
+##   플랫폼의 반대편에 서서 평면 뒤에 있어도 메인 화면의 벽·바닥이 사라지지 않게 한다.
+## - 포탈 SubViewport 카메라(cull_mask 1)만, 그리고 카메라가 그 포탈 평면 뒤에 있을 때만 평면보다 뒤에 있는 조각을 자른다.
+static func should_clip_fragment(
+	camera_pos: Vector3,
+	point_world: Vector3,
+	plane: Vector4,
+	cam_layers := 1,
+	camera_epsilon := PORTAL_CLIP_CAMERA_EPSILON,
+	fragment_epsilon := PORTAL_CLIP_PLANE_EPSILON
+) -> bool:
+	if (cam_layers & 2) != 0:
+		return false
+	if plane_signed_distance(plane, camera_pos) >= -camera_epsilon:
+		return false
+	return plane_signed_distance(plane, point_world) < -fragment_epsilon
+
+
+static func fragment_clipped_by_planes(
+	camera_pos: Vector3,
+	point_world: Vector3,
+	planes: Array,
+	cam_layers := 1,
+	camera_epsilon := PORTAL_CLIP_CAMERA_EPSILON,
+	fragment_epsilon := PORTAL_CLIP_PLANE_EPSILON
+) -> bool:
+	for p in planes:
+		if p is Vector4 and should_clip_fragment(camera_pos, point_world, p, cam_layers, camera_epsilon, fragment_epsilon):
+			return true
+	return false
+
 
 ## 배율 시야 보정(큰 문→작은 문 포함):
 ## - 가상 카메라 오프셋 비율 스케일 유지 (회전 = exit_basis * FLIP_Y * entry_basis^T)
 ## - v1.2.1: 가상 카메라는 출구 포탈 '뒤'에 서서 출구 포탈을 통해 방을 본다.
-##   호스트 벽은 포탈 평면 뒤에 통짜로 있으므로, near 평면을 출구 포탈 사각형의
-##   가장 먼 모서리보다 더 앞(=카메라에서 더 멀리)에 두어 포탈 평면 뒤의 벽·블록을 전부 잘라낸다.
-##   → 벽 뒤에 있는 카메라가 벽 뒷면(다른 색)을 보던 문제 해결.
+## - v1.2.3: near는 카메라-출구 평면 최소 이격의 절반 이하로 작게 유지한다(방 안쪽 지오메트리를 절대 자르지 않음).
+##   출구 포탈 평면 뒤의 호스트 벽·인접 블록은 셰이더 평면 클리핑(clip_plane)이 프래그먼트 단위로 잘라낸다.
 ## - v1.2.1: SubViewport 해상도는 화면 종횡비를 유지한 채 최소 해상도(작은 출구 256px)만 보장
 static func compute_portal_camera_params(
 	viewer_cam_xf: Transform3D,
@@ -247,17 +297,25 @@ static func compute_portal_camera_params(
 	var out_basis := (linked_portal_xf.basis * (FLIP_Y * local_basis)).orthonormalized()
 	var out_xf := Transform3D(out_basis, out_origin)
 
-	# v1.2.1: near 평면 = 가상 카메라가 출구 포탈 사각형의 모든 모서리를 지나는 거리 중 최댓값 + 여유.
-	# 카메라 앞쪽(포탈 평면 뒤)의 호스트 벽·플랫폼은 모두 이 near 평면보다 가까워 잘리고,
-	# 포탈 평면 너머의 방 안쪽 지오메트리만 그려진다.
+	# v1.2.3: near 평면은 카메라-출구 평면 거리(≥ min_clearance)보다 작게 둔다.
+	# 카메라가 출구 평면 뒤에 있는 한, 방 안쪽(평면 앞)의 어떤 점도 near보다 멀리 있으므로
+	# 비스듬히 봐도 방의 바닥·벽이 near로 잘리지 않는다.
+	# 평면 뒤의 호스트 벽·블록은 블록 셰이더가 출구 평면(clip_plane) 기준으로 프래그먼트 단위로 자른다.
 	var exit_dim := portal_dimensions(linked_scale)
 	var fwd := -out_xf.basis.z.normalized()
 	var t_max := 0.0
+	var t_min := INF
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
 			var corner_world: Vector3 = linked_portal_xf * Vector3(sx * exit_dim.x * 0.5, sy * exit_dim.y * 0.5, 0.0)
-			t_max = maxf(t_max, (corner_world - out_origin).dot(fwd))
-	var near_clip := clampf(t_max + PORTAL_NEAR_PLANE_MARGIN, PORTAL_MIN_CLEARANCE, 30.0)
+			var t_corner: float = (corner_world - out_origin).dot(fwd)
+			t_max = maxf(t_max, t_corner)
+			t_min = minf(t_min, t_corner)
+	var camera_to_exit_plane := maxf(scaled_local.z, 0.0)
+	var near_clip := clampf(min_clearance * 0.5, PORTAL_NEAR_CLIP_MIN, PORTAL_NEAR_CLIP_MAX)
+	# 방어: 어떤 경우에도 near가 카메라-출구 평면 거리를 넘지 않게 한다.
+	near_clip = minf(near_clip, maxf(camera_to_exit_plane, PORTAL_NEAR_CLIP_MIN))
+	var clip_plane := portal_clip_plane_vec4(linked_portal_xf)
 
 	# 해상도: 화면 종횡비를 유지한 채 작은 출구(<=0.55x) 최소 256px, 최대 1024px 보장
 	var base_w := maxf(float(base_viewport_size.x), 1.0)
@@ -278,8 +336,12 @@ static func compute_portal_camera_params(
 		"ratio": ratio,
 		"aspect": base_w / base_h,
 		"viewport_aspect": float(vp_size.x) / float(vp_size.y),
-		"camera_to_exit_plane": maxf(scaled_local.z, 0.0),
+		"camera_to_exit_plane": camera_to_exit_plane,
 		"portal_corner_near": t_max,
+		"portal_corner_near_min": t_min,
+		"portal_corner_spread": t_max - t_min,
+		"clip_plane": clip_plane,
+		"clip_plane_epsilon": PORTAL_CLIP_PLANE_EPSILON,
 		"exit_normal": linked_portal_xf.basis.z.normalized(),
 		"recursion_depth": MAX_RECURSION_DEPTH,
 	}

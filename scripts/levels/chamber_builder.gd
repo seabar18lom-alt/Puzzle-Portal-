@@ -33,6 +33,7 @@ var is_editor_mode: bool = false
 ## - 유리: 투명 그대로
 const TILE_PERIOD_M := 1.0
 const CARBON_WEAVE_PERIOD_M := 0.25
+const PORTAL_CLIP_BLOCK_GROUP := "portal_clip_blocks"
 
 const PORTALABLE_TILE_SHADER := """shader_type spatial;
 
@@ -40,13 +41,41 @@ uniform vec3 tile_color : source_color = vec3(0.93, 0.94, 0.96);
 uniform vec3 mortar_color : source_color = vec3(0.55, 0.59, 0.66);
 uniform float tile_period = 1.0;
 uniform float seam_half_width = 0.016;
+// v1.2.3: 포탈 평면 클리핑 — 포탈 가상 카메라(평면 뒤)에서만 출구 평면 뒤의 블록 조각을 잘라낸다.
+uniform int portal_clip_count = 0;
+uniform vec4 portal_clip_plane0 = vec4(0.0, 0.0, 1.0, 1000000.0);
+uniform vec4 portal_clip_plane1 = vec4(0.0, 0.0, 1.0, 1000000.0);
+uniform float portal_clip_cam_eps = 0.001;
+uniform float portal_clip_frag_eps = 0.005;
 
 float tile_hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
+bool portal_clip_discard(vec3 wpos, vec3 cam_pos, uint cam_layers) {
+	// 레이어 2(포탈 비주얼)를 보는 메인·에디터 카메라(cull_mask 1|2 = 3)는 절대 클리핑하지 않는다.
+	// 포탈 SubViewport 카메라(cull_mask 1)만 출구 평면 뒤를 자른다.
+	if ((cam_layers & 2u) == 0u && portal_clip_count > 0) {
+		if (dot(cam_pos, portal_clip_plane0.xyz) + portal_clip_plane0.w < -portal_clip_cam_eps
+			&& dot(wpos, portal_clip_plane0.xyz) + portal_clip_plane0.w < -portal_clip_frag_eps) {
+			return true;
+		}
+		if (portal_clip_count > 1) {
+			if (dot(cam_pos, portal_clip_plane1.xyz) + portal_clip_plane1.w < -portal_clip_cam_eps
+				&& dot(wpos, portal_clip_plane1.xyz) + portal_clip_plane1.w < -portal_clip_frag_eps) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void fragment() {
 	vec3 wpos = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 cam_pos = (INV_VIEW_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	if (portal_clip_discard(wpos, cam_pos, CAMERA_VISIBLE_LAYERS)) {
+		discard;
+	}
 	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	vec2 uv;
 	if (abs(wn.y) > 0.5) {
@@ -76,9 +105,37 @@ const BLOCKED_CARBON_SHADER := """shader_type spatial;
 uniform vec3 carbon_dark = vec3(0.010, 0.011, 0.014);
 uniform vec3 carbon_light = vec3(0.042, 0.045, 0.052);
 uniform float weave_period = 0.25;
+// v1.2.3: 포탈 평면 클리핑 — 포탈 가상 카메라(평면 뒤)에서만 출구 평면 뒤의 블록 조각을 잘라낸다.
+uniform int portal_clip_count = 0;
+uniform vec4 portal_clip_plane0 = vec4(0.0, 0.0, 1.0, 1000000.0);
+uniform vec4 portal_clip_plane1 = vec4(0.0, 0.0, 1.0, 1000000.0);
+uniform float portal_clip_cam_eps = 0.001;
+uniform float portal_clip_frag_eps = 0.005;
+
+bool portal_clip_discard(vec3 wpos, vec3 cam_pos, uint cam_layers) {
+	// 레이어 2(포탈 비주얼)를 보는 메인·에디터 카메라(cull_mask 1|2 = 3)는 절대 클리핑하지 않는다.
+	// 포탈 SubViewport 카메라(cull_mask 1)만 출구 평면 뒤를 자른다.
+	if ((cam_layers & 2u) == 0u && portal_clip_count > 0) {
+		if (dot(cam_pos, portal_clip_plane0.xyz) + portal_clip_plane0.w < -portal_clip_cam_eps
+			&& dot(wpos, portal_clip_plane0.xyz) + portal_clip_plane0.w < -portal_clip_frag_eps) {
+			return true;
+		}
+		if (portal_clip_count > 1) {
+			if (dot(cam_pos, portal_clip_plane1.xyz) + portal_clip_plane1.w < -portal_clip_cam_eps
+				&& dot(wpos, portal_clip_plane1.xyz) + portal_clip_plane1.w < -portal_clip_frag_eps) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
 
 void fragment() {
 	vec3 wpos = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 cam_pos = (INV_VIEW_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	if (portal_clip_discard(wpos, cam_pos, CAMERA_VISIBLE_LAYERS)) {
+		discard;
+	}
 	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	vec2 uv;
 	if (abs(wn.y) > 0.5) {
@@ -133,6 +190,12 @@ func _init_materials() -> void:
 	_mat_portalable_tile.set_shader_parameter("tile_color", Color(0.93, 0.94, 0.96))
 	_mat_portalable_tile.set_shader_parameter("mortar_color", Color(0.55, 0.59, 0.66))
 	_mat_portalable_tile.set_shader_parameter("seam_half_width", 0.016)
+	# v1.2.3: 포탈 평면 클리핑 기본값(평소에는 꺼짐 — PortalManager가 포탈 쌍이 활성일 때 평면을 채운다)
+	_mat_portalable_tile.set_shader_parameter("portal_clip_count", 0)
+	_mat_portalable_tile.set_shader_parameter("portal_clip_plane0", Vector4(0.0, 0.0, 1.0, 1000000.0))
+	_mat_portalable_tile.set_shader_parameter("portal_clip_plane1", Vector4(0.0, 0.0, 1.0, 1000000.0))
+	_mat_portalable_tile.set_shader_parameter("portal_clip_cam_eps", PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON)
+	_mat_portalable_tile.set_shader_parameter("portal_clip_frag_eps", PortalMathRef.PORTAL_CLIP_PLANE_EPSILON)
 
 	_mat_blocked_carbon = ShaderMaterial.new()
 	var carbon_shader := Shader.new()
@@ -141,6 +204,11 @@ func _init_materials() -> void:
 	_mat_blocked_carbon.set_shader_parameter("weave_period", CARBON_WEAVE_PERIOD_M)
 	_mat_blocked_carbon.set_shader_parameter("carbon_dark", Color(0.010, 0.011, 0.014))
 	_mat_blocked_carbon.set_shader_parameter("carbon_light", Color(0.042, 0.045, 0.052))
+	_mat_blocked_carbon.set_shader_parameter("portal_clip_count", 0)
+	_mat_blocked_carbon.set_shader_parameter("portal_clip_plane0", Vector4(0.0, 0.0, 1.0, 1000000.0))
+	_mat_blocked_carbon.set_shader_parameter("portal_clip_plane1", Vector4(0.0, 0.0, 1.0, 1000000.0))
+	_mat_blocked_carbon.set_shader_parameter("portal_clip_cam_eps", PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON)
+	_mat_blocked_carbon.set_shader_parameter("portal_clip_frag_eps", PortalMathRef.PORTAL_CLIP_PLANE_EPSILON)
 
 	_mat_glass = StandardMaterial3D.new()
 	_mat_glass.albedo_color = Color(0.35, 0.75, 0.95, 0.24)
@@ -300,6 +368,8 @@ func _create_block(idx: int, b: Dictionary) -> StaticBody3D:
 	# v1.2.0: 문턱(aperture) 충돌 예외 대상 호스트 블록 검색용 그룹
 	if is_portalable:
 		sb.add_to_group("portal_host_blocks")
+	# v1.2.3: 포탈 평면 클리핑 셰이더 유니폼을 PortalManager가 갱신할 대상 그룹(타일·카본 블록 전부)
+	sb.add_to_group(PORTAL_CLIP_BLOCK_GROUP)
 	if not uid.is_empty():
 		sb.set_meta("editor_uid", uid)
 

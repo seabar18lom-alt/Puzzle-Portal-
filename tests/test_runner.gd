@@ -38,7 +38,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.2.2 (월드 라벨 제거·Tab 조준 정보 전용화 · 정보 숫자 정합 · HDRI 배경/포탈 배경 수정) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.2.3 (비스듬한 시선 포탈 화면 검은 잘림 — 평면 클리핑 근본 수정) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -63,6 +63,7 @@ func _run_all() -> void:
 	await _test_v120_systems()
 	await _test_v121_systems()
 	await _test_v122_systems()
+	await _test_v123_systems()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -1105,8 +1106,10 @@ func _test_portal_lod_recursion_and_scale_vision() -> void:
 		Vector2i(1280, 720),
 		0.25
 	)
-	# v1.2.1: near 평면은 '가상 카메라 → 출구 포탈 평면' 거리 + 여유(PORTAL_NEAR_PLANE_MARGIN)로 계산된다.
-	check(float(cam_params["near_clip"]) >= float(cam_params["camera_to_exit_plane"]) + PortalMathRef.PORTAL_NEAR_PLANE_MARGIN - 0.001, "near 평면이 출구 포탈 평면보다 앞(카메라에서 더 멀리)에 있어 호스트 벽이 잘림", "near=%.4f plane=%.4f" % [float(cam_params["near_clip"]), float(cam_params["camera_to_exit_plane"])])
+	# v1.2.3: near 평면은 카메라-출구 평면 거리 이하의 작은 값(방 안쪽 지오메트리를 자르지 않음).
+	# 출구 평면 뒤 호스트 벽은 클리핑 평면(clip_plane)이 프래그먼트 단위로 잘라낸다.
+	check(float(cam_params["near_clip"]) <= float(cam_params["camera_to_exit_plane"]) + 0.0001 and float(cam_params["near_clip"]) > 0.0, "near 평면이 카메라-출구 평면 거리 이하로 작아 방 안쪽을 자르지 않음(v1.2.3)", "near=%.4f plane=%.4f" % [float(cam_params["near_clip"]), float(cam_params["camera_to_exit_plane"])])
+	check(cam_params.has("clip_plane") and (cam_params["clip_plane"] as Vector4).is_equal_approx(PortalMathRef.portal_clip_plane_vec4(pm.orange_portal.global_transform)), "출구 평면 클리핑 평면이 짝(출구) 포탈 평면과 일치")
 	check(float(cam_params["min_clearance"]) >= 0.015, "출구 벽 뚫림 방지 최소 이격 거리 보장")
 	var vp_sz: Vector2i = cam_params["viewport_size"]
 	check(vp_sz.x >= 256 and vp_sz.y >= 256, "작은 출구(0.1x~0.5x) 최소 뷰포트 해상도 256px 이상 보장", "size=%s" % str(vp_sz))
@@ -2379,7 +2382,7 @@ func _test_v121_portal_view_camera() -> void:
 	var depth_behind := (cam_xf.origin - exit_xf.origin).dot(exit_nrm)
 	check(depth_behind < -PortalMathRef.PORTAL_MIN_CLEARANCE + 0.001 and cam_fwd.dot(exit_nrm) > 0.0, "가상 카메라가 출구 평면 뒤에 서서 출구 법선(+방 안쪽)을 바라봄", "behind=%.3f dot=%.3f" % [depth_behind, cam_fwd.dot(exit_nrm)])
 
-	# near 평면 클리핑: 출구 포탈 뒤 호스트 벽(두께 0.5m, 평면 뒤 0.025~0.525m)이 전부 near 밖(더 가까워) 잘린다
+	# v1.2.3 출구 평면 클리핑: 호스트 벽(평면 뒤 0.025~0.525m)은 near가 아니라 평면 셰이더가 자른다.
 	var exit_dim := PortalMathRef.portal_dimensions(1.0)
 	var viewers: Array = [
 		Transform3D(Basis.IDENTITY, Vector3(0.0, 2.0, -3.0)),
@@ -2389,32 +2392,42 @@ func _test_v121_portal_view_camera() -> void:
 		Transform3D(Basis(Vector3.UP, deg_to_rad(-35.0)), Vector3(-2.0, 1.2, -3.4)),
 	]
 	var wall_clipped_all := true
+	var room_near_ok := true
 	var worst_t := -999.0
-	var worst_near := 0.0
 	for vxf in viewers:
 		var pr := PortalMathRef.compute_portal_camera_params(vxf, entry_xf, exit_xf, 1.0, 1.0, Vector2i(1280, 720), 0.5)
 		var cxf: Transform3D = pr["transform"]
 		var c_fwd := -cxf.basis.z
 		var near_v: float = float(pr["near_clip"])
+		var clip_plane: Vector4 = pr["clip_plane"]
 		for sx in [-1.0, 0.0, 1.0]:
 			for sy in [-1.0, 0.0, 1.0]:
 				for depth in [0.025, 0.275, 0.525]:
 					var p_world: Vector3 = exit_xf * Vector3(sx * exit_dim.x * 0.5, sy * exit_dim.y * 0.5, -depth)
+					if not PortalMathRef.should_clip_fragment(cxf.origin, p_world, clip_plane):
+						wall_clipped_all = false
 					var t_axis: float = (p_world - cxf.origin).dot(c_fwd)
 					if t_axis > 0.0 and t_axis > worst_t:
 						worst_t = t_axis
-					if t_axis > 0.0 and t_axis >= near_v - 0.001:
-						wall_clipped_all = false
-		if near_v > worst_near:
-			worst_near = worst_near
-	check(wall_clipped_all, "가상 카메라 앞 출구 포탈 뒤 호스트 벽(0.025~0.525m)이 near 평면에 의해 전부 잘림(벽 뒷면이 비치지 않음)", "worst_t=%.3f" % worst_t)
-	check(float(params["near_clip"]) >= float(params["portal_corner_near"]) + PortalMathRef.PORTAL_NEAR_PLANE_MARGIN - 0.001, "near ≥ 출구 포탈 가장 먼 모서리 거리 + 여유")
-	# 방 안쪽 지오메트리는 near 넘어서 보존된다
-	var spread: float = float(params["portal_corner_near"]) - (exit_xf.origin - cam_xf.origin).dot(cam_fwd)
-	var inside_pt: Vector3 = exit_xf.origin + exit_nrm * (spread + 0.3)
-	check((inside_pt - cam_xf.origin).dot(cam_fwd) > float(params["near_clip"]), "출구 포탈 평면 너머 방 안쪽(모서리 여유 이상)은 near 밖으로 잘리지 않는다", "t=%.3f near=%.3f" % [(inside_pt - cam_xf.origin).dot(cam_fwd), float(params["near_clip"])])
-	# 벽면에서 0.025m 앞(포탈 표면)까지 포함해 잘림 확인
-	check(float(params["near_clip"]) > float(params["camera_to_exit_plane"]) + 0.024, "near 여유가 포탈-벽면 간격(0.025m)보다 커서 호스트 벽 정면도 잘림")
+				for depth in [0.05, 0.3, 1.2]:
+					var room_pt: Vector3 = exit_xf * Vector3(sx * exit_dim.x * 0.5, sy * exit_dim.y * 0.5, depth)
+					var t_room: float = (room_pt - cxf.origin).dot(c_fwd)
+					if t_room > 0.0 and (t_room <= near_v + 0.0001 or PortalMathRef.should_clip_fragment(cxf.origin, room_pt, clip_plane)):
+						room_near_ok = false
+	check(wall_clipped_all, "출구 포탈 뒤 호스트 벽(0.025~0.525m)이 출구 평면 클리핑으로 전부 잘림(벽 뒷면이 비치지 않음)", "worst_t=%.3f" % worst_t)
+	check(room_near_ok, "비스듬한 시선에서도 출구 평면 앞 방 안쪽 지오메트리는 near에도 평면 클리핑에도 잘리지 않는다")
+	check(float(params["near_clip"]) <= float(params["portal_corner_near_min"]) + 0.0001 and float(params["near_clip"]) <= float(params["camera_to_exit_plane"]) + 0.0001, "near ≤ 카메라-출구 평면 거리 ≤ 가장 가까운 모서리 거리(모서리 쪽 방이 잘리지 않음)", "near=%.3f min_corner=%.3f plane=%.3f" % [float(params["near_clip"]), float(params["portal_corner_near_min"]), float(params["camera_to_exit_plane"])])
+	# 방 안쪽 지오메트리는 near 밖으로 보존된다
+	var inside_pt: Vector3 = exit_xf.origin + exit_nrm * 0.3
+	check((inside_pt - cam_xf.origin).dot(cam_fwd) > float(params["near_clip"]) and not PortalMathRef.should_clip_fragment(cam_xf.origin, inside_pt, params["clip_plane"]), "출구 포탈 평면 너머 방 안쪽은 near 밖 + 클리핑 평면 앞으로 보존된다", "t=%.3f near=%.3f" % [(inside_pt - cam_xf.origin).dot(cam_fwd), float(params["near_clip"])])
+	# v1.2.3 재현: 40° 비스듬한 시선에서 v1.2.1 near(가장 먼 모서리+0.05)는 방 바닥을 잘랐지만, 새 near/클리핑은 보존한다.
+	var oblique_pr := PortalMathRef.compute_portal_camera_params(viewers[3], entry_xf, exit_xf, 1.0, 1.0, Vector2i(1280, 720), 0.5)
+	var oblique_cxf: Transform3D = oblique_pr["transform"]
+	var oblique_fwd := -oblique_cxf.basis.z
+	var oblique_room_pt: Vector3 = exit_xf * Vector3(-exit_dim.x * 0.4, -exit_dim.y * 0.4, 0.3)
+	var oblique_t: float = (oblique_room_pt - oblique_cxf.origin).dot(oblique_fwd)
+	var legacy_near: float = float(oblique_pr["portal_corner_near"]) + 0.05
+	check(legacy_near > oblique_t and oblique_t > float(oblique_pr["near_clip"]) and not PortalMathRef.should_clip_fragment(oblique_cxf.origin, oblique_room_pt, oblique_pr["clip_plane"]), "v1.2.3 재현: 40° 사선에서 옛 near는 방 바닥점을 잘랐음(검은 삼각형) — 새 near+평면 클리핑은 보존", "legacy_near=%.3f room_t=%.3f new_near=%.3f" % [legacy_near, oblique_t, float(oblique_pr["near_clip"])])
 
 	# 배율 2.0x: 위치·각크기(같은 FOV로 정합)·측면 오프셋 비례
 	var entry_c := Transform3D(PortalMathRef.build_portal_basis(Vector3(0, 0, 1)), Vector3(0, 2, -5))
@@ -2738,3 +2751,215 @@ func _test_v122_environment_background_not_sky() -> void:
 	check(dup_env != null and dup_env.background_mode == Environment.BG_COLOR and dup_env.background_color.is_equal_approx(Color(0.03, 0.05, 0.09)), "세계 환경이 BG_SKY여도 포탈 SubViewport 환경은 BG_COLOR로 강제")
 	env.background_mode = Environment.BG_COLOR
 	game.portal_mgr.clear_all()
+
+
+# ── 25. v1.2.3 비스듬한 시선 포탈 화면 검은 잘림 — 출구 평면 클리핑 근본 수정 ──
+
+func _test_v123_systems() -> void:
+	section("25. v1.2.3 포탈 화면 검은 잘림 근본 수정 — near 축소 + 출구 평면 프래그먼트 클리핑")
+	_cleanup()
+	await process_frame
+	_test_v123_oblique_plane_clip_math()
+	await _test_v123_shader_and_manager_wiring()
+	await _test_v123_stage33_oblique_view()
+
+
+func _test_v123_oblique_plane_clip_math() -> void:
+	print("  [25-1] 비스듬한 시선 수학 — near ≤ 카메라-출구 평면 거리 · 방 보존 · 호스트 벽만 클리핑 · 메인 카메라 무영향")
+	var entry_xf := Transform3D(PortalMathRef.build_portal_basis(Vector3(0, 0, 1)), Vector3(0, 2, -5))
+	var exit_wall := Transform3D(PortalMathRef.build_portal_basis(Vector3(-1, 0, 0)), Vector3(7.0 - 0.025, 2, 0))
+	var exit_floor := Transform3D(PortalMathRef.build_portal_basis(Vector3.UP, Vector3(0, 0, -1)), Vector3(0.0, 0.025, 0.0))
+	var viewers: Array = [
+		Transform3D(Basis.IDENTITY, Vector3(0.0, 2.0, -3.0)),
+		Transform3D(Basis(Vector3.UP, deg_to_rad(40.0)), Vector3(2.5, 2.6, -3.2)),
+		Transform3D(Basis(Vector3.UP, deg_to_rad(-65.0)), Vector3(-3.2, 1.4, -2.0)),
+		Transform3D(Basis(Vector3.UP, deg_to_rad(75.0)) * Basis(Vector3.RIGHT, deg_to_rad(-25.0)), Vector3(3.5, 3.2, -1.6)),
+		Transform3D(Basis(Vector3.UP, deg_to_rad(-78.0)) * Basis(Vector3.RIGHT, deg_to_rad(30.0)), Vector3(-4.0, 0.8, -1.2)),
+	]
+	var near_ok := true
+	var room_ok := true
+	var behind_ok := true
+	var main_ok := true
+	var cases := 0
+	var worst_room := ""
+	for exit_src in [exit_wall, exit_floor]:
+		var exit_xf: Transform3D = exit_src
+		var exit_nrm: Vector3 = exit_xf.basis.z.normalized()
+		for this_scale in [0.5, 1.0, 2.0]:
+			for linked_scale in [0.5, 1.0, 2.0]:
+				var dim := PortalMathRef.portal_dimensions(linked_scale)
+				for viewer_src in viewers:
+					var vxf: Transform3D = viewer_src
+					var pr := PortalMathRef.compute_portal_camera_params(vxf, entry_xf, exit_xf, this_scale, linked_scale, Vector2i(1280, 720), 0.5)
+					cases += 1
+					var cxf: Transform3D = pr["transform"]
+					var c_fwd := -cxf.basis.z.normalized()
+					var near_v: float = float(pr["near_clip"])
+					var h: float = float(pr["camera_to_exit_plane"])
+					var clip_plane: Vector4 = pr["clip_plane"]
+					if not (near_v > 0.0 and near_v <= h + 0.0001 and near_v <= PortalMathRef.PORTAL_NEAR_CLIP_MAX + 0.0001):
+						near_ok = false
+					for sx in [-1.0, -0.5, 0.0, 0.5, 1.0]:
+						for sy in [-1.0, -0.5, 0.0, 0.5, 1.0]:
+							var base_pt: Vector3 = exit_xf * Vector3(sx * dim.x * 0.5, sy * dim.y * 0.5, 0.0)
+							for depth in [0.05, 0.5, 2.0]:
+								var room_pt: Vector3 = base_pt + exit_nrm * float(depth)
+								var t_room: float = (room_pt - cxf.origin).dot(c_fwd)
+								if t_room > 0.0 and (t_room <= near_v + 0.0001 or PortalMathRef.should_clip_fragment(cxf.origin, room_pt, clip_plane)):
+									room_ok = false
+									if worst_room == "":
+										worst_room = "scale %.1f→%.1f depth=%.2f t=%.3f near=%.3f" % [this_scale, linked_scale, depth, t_room, near_v]
+							for depth in [0.025, 0.25, 0.5]:
+								var back_pt: Vector3 = base_pt - exit_nrm * float(depth)
+								if not PortalMathRef.should_clip_fragment(cxf.origin, back_pt, clip_plane):
+									behind_ok = false
+								if PortalMathRef.should_clip_fragment(vxf.origin, back_pt, clip_plane):
+									main_ok = false
+								# 메인 카메라(cull_mask 1|2 = 3)는 평면 뒤에 서 있어도 절대 클리핑되지 않는다
+								if PortalMathRef.should_clip_fragment(cxf.origin, back_pt, clip_plane, 3):
+									main_ok = false
+	check(near_ok, "모든 벽/바닥 출구·배율·각도에서 near > 0 · near ≤ 카메라-출구 평면 거리 · near ≤ %.2f" % PortalMathRef.PORTAL_NEAR_CLIP_MAX, "cases=%d" % cases)
+	check(room_ok, "비스듬한 시선(±65~78°·상하 기울기 포함)에서도 출구 평면 앞 방 지오메트리(모서리 포함)가 near·평면 클리핑에 잘리지 않는다", worst_room)
+	check(behind_ok, "포탈 가상 카메라에서는 출구 평면 뒤 호스트 벽·블록(0.025~0.5m)이 출구 평면 클리핑으로 전부 잘린다")
+	check(main_ok, "메인(뷰어) 카메라(cull_mask 1|2)는 평면 앞은 물론 평면 뒤에 서 있어도 클리핑되지 않는다 — 메인 화면 영향 0")
+
+	# 배율 클리핑 평면 vec4 정확성
+	var expected_plane := PortalMathRef.portal_clip_plane_vec4(exit_wall)
+	var wall_n := exit_wall.basis.z.normalized()
+	check(absf(expected_plane.x - wall_n.x) < 0.001 and absf(expected_plane.w + wall_n.dot(exit_wall.origin)) < 0.001, "평면식 (n, -n·origin): 포탈 평면 위 점의 부호거리 0", str(expected_plane))
+	var p_center := exit_wall.origin
+	var p_front := p_center + wall_n * 0.5
+	var p_back := p_center - wall_n * 0.025
+	check(absf(PortalMathRef.plane_signed_distance(expected_plane, p_center)) < 0.0001 and PortalMathRef.plane_signed_distance(expected_plane, p_front) > 0.49 and PortalMathRef.plane_signed_distance(expected_plane, p_back) < -0.024, "출구 평면 앞(방)은 양수 · 뒤(호스트 벽면 -0.025m)는 음수")
+
+	# v1.2.3 재현: 40° 비스듬한 시선에서 v1.2.1 near(가장 먼 모서리+0.05)는 방 바닥을 잘랐다
+	var exit_dim := PortalMathRef.portal_dimensions(1.0)
+	var oblique_pr := PortalMathRef.compute_portal_camera_params(viewers[1], entry_xf, exit_wall, 1.0, 1.0, Vector2i(1280, 720), 0.5)
+	var oblique_cxf: Transform3D = oblique_pr["transform"]
+	var oblique_fwd := -oblique_cxf.basis.z
+	var oblique_room_pt: Vector3 = exit_wall * Vector3(-exit_dim.x * 0.4, -exit_dim.y * 0.4, 0.3)
+	var oblique_t: float = (oblique_room_pt - oblique_cxf.origin).dot(oblique_fwd)
+	var legacy_near: float = float(oblique_pr["portal_corner_near"]) + 0.05
+	check(float(oblique_pr["portal_corner_spread"]) > 0.5 and legacy_near > oblique_t and oblique_t > float(oblique_pr["near_clip"]) and not PortalMathRef.should_clip_fragment(oblique_cxf.origin, oblique_room_pt, oblique_pr["clip_plane"]), "v1.2.3 재현: 40° 사선에서 옛 near는 방 바닥점을 잘랐음(검은 삼각형) — 새 near+평면 클리핑은 보존", "legacy_near=%.3f room_t=%.3f new_near=%.3f spread=%.3f" % [legacy_near, oblique_t, float(oblique_pr["near_clip"]), float(oblique_pr["portal_corner_spread"])])
+
+
+func _test_v123_shader_and_manager_wiring() -> void:
+	print("  [25-2] 블록 셰이더 평면 클리핑 배선 — 타일/카본 유니폼 · PortalManager 평면 동기화 · 가상 카메라 near/plane")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	# 카본(portalable=false) 블록도 셰이더 평면 동기화 대상인지 검증하기 위해 1개 추가
+	var carbon_block: StaticBody3D = chamber._create_block(99, {"pos": Vector3(0.0, 20.0, 0.0), "size": Vector3(1.0, 1.0, 1.0), "portalable": false, "kind": "wall"})
+	chamber.add_child(carbon_block)
+	chamber.solid_blocks.append(carbon_block)
+	await process_frame
+	var tile_mat: ShaderMaterial = chamber._mat_portalable_tile
+	var carbon_mat: ShaderMaterial = chamber._mat_blocked_carbon
+	var tile_code: String = tile_mat.shader.code
+	var carbon_code: String = carbon_mat.shader.code
+	var tile_names: Array = []
+	for u in tile_mat.shader.get_shader_uniform_list():
+		tile_names.append(str(u["name"]))
+	var carbon_names: Array = []
+	for u in carbon_mat.shader.get_shader_uniform_list():
+		carbon_names.append(str(u["name"]))
+	var need := ["portal_clip_count", "portal_clip_plane0", "portal_clip_plane1", "portal_clip_cam_eps", "portal_clip_frag_eps"]
+	var tile_has_all := true
+	var carbon_has_all := true
+	for nm in need:
+		if not tile_names.has(nm):
+			tile_has_all = false
+		if not carbon_names.has(nm):
+			carbon_has_all = false
+	check(tile_has_all and carbon_has_all, "타일·카본 셰이더가 평면 클리핑 유니폼 5개를 정상 파싱(유니폼 목록 포함)", "tile=%d carbon=%d" % [tile_names.size(), carbon_names.size()])
+	check(tile_code.find("portal_clip_discard(wpos, cam_pos, CAMERA_VISIBLE_LAYERS)") >= 0 and tile_code.find("discard;") >= 0 and carbon_code.find("portal_clip_discard(wpos, cam_pos, CAMERA_VISIBLE_LAYERS)") >= 0 and tile_code.find("INV_VIEW_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)") >= 0, "타일·카본 프래그먼트가 평면 뒤에서 discard · 카메라 위치는 INV_VIEW_MATRIX로 계산")
+	check(tile_code.find("dot(cam_pos, portal_clip_plane0.xyz)") >= 0 and carbon_code.find("portal_clip_count > 1") >= 0 and tile_code.find("(cam_layers & 2u) == 0u") >= 0 and carbon_code.find("(cam_layers & 2u) == 0u") >= 0, "셰이더가 '포탈 카메라(레이어 2 제외) && 카메라가 평면 뒤 && 조각이 평면 뒤'일 때만 잘라낸다(출구 평면 2개)")
+	var group_blocks := get_nodes_in_group("portal_clip_blocks")
+	var all_grouped := chamber.solid_blocks.size() > 0 and group_blocks.size() >= chamber.solid_blocks.size()
+	for sb in chamber.solid_blocks:
+		if not sb.is_in_group("portal_clip_blocks"):
+			all_grouped = false
+	check(all_grouped, "모든 블록(타일·카본)이 portal_clip_blocks 그룹에 등록", "group=%d blocks=%d" % [group_blocks.size(), chamber.solid_blocks.size()])
+	check(int(tile_mat.get_shader_parameter("portal_clip_count")) == 0 and int(carbon_mat.get_shader_parameter("portal_clip_count")) == 0, "포탈이 없을 때 평면 클리핑 꺼짐(count 0) — 일반 플레이 영향 없음")
+
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+	var s_a: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var s_b: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var r1 := pm.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r2 := pm.try_place_from_hit(_face_hit(s_b, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r1.get("valid", false)) and bool(r2.get("valid", false)) and pm.both_active(), "양쪽 벽에 1.0x 포탈 2개 설치")
+	var bplane: Vector4 = pm.blue_portal.portal_clip_plane()
+	var oplane: Vector4 = pm.orange_portal.portal_clip_plane()
+	check(bplane.is_equal_approx(PortalMathRef.portal_clip_plane_vec4(pm.blue_portal.global_transform)) and oplane.is_equal_approx(PortalMathRef.portal_clip_plane_vec4(pm.orange_portal.global_transform)), "PortalNode.portal_clip_plane() = 포탈 위치·법선의 평면식")
+	var cnt_tile := int(tile_mat.get_shader_parameter("portal_clip_count"))
+	var p0: Vector4 = tile_mat.get_shader_parameter("portal_clip_plane0")
+	var p1: Vector4 = tile_mat.get_shader_parameter("portal_clip_plane1")
+	var pair_ok := (p0.is_equal_approx(bplane) and p1.is_equal_approx(oplane)) or (p0.is_equal_approx(oplane) and p1.is_equal_approx(bplane))
+	check(cnt_tile == 2 and pair_ok and int(carbon_mat.get_shader_parameter("portal_clip_count")) == 2, "포탈 쌍 활성 → 타일·카본 셰이더에 출구 평면 2개·count 2 동기화", "count=%d p0=%s p1=%s" % [cnt_tile, str(p0), str(p1)])
+	check(absf(float(tile_mat.get_shader_parameter("portal_clip_cam_eps")) - PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON) < 0.0001 and absf(float(tile_mat.get_shader_parameter("portal_clip_frag_eps")) - PortalMathRef.PORTAL_CLIP_PLANE_EPSILON) < 0.0001, "셰이더 클리핑 여유값 = 수학 상수(cam 0.001 · frag 0.005)")
+
+	# 가상 카메라 갱신 경로: near가 출구 평면 거리 이하, 클리핑 평면은 짝(출구) 포탈
+	var vcam: Camera3D = _spawn(Camera3D.new()) as Camera3D
+	var vpos := Vector3(1.8, 1.6, 2.4)
+	var target: Vector3 = pm.blue_portal.global_position
+	vcam.global_transform = Transform3D(Basis.looking_at((target - vpos).normalized(), Vector3.UP), vpos)
+	pm.blue_portal.update_portal_camera(vcam, Vector2i(1280, 720))
+	var exp_params := PortalMathRef.compute_portal_camera_params(vcam.global_transform, pm.blue_portal.global_transform, pm.orange_portal.global_transform, pm.blue_portal.portal_scale, pm.orange_portal.portal_scale, Vector2i(1280, 720), pm.blue_portal.portal_res_scale)
+	check(pm.blue_portal.last_near_clip <= float(exp_params["camera_to_exit_plane"]) + 0.0001 and absf(pm.blue_portal.last_near_clip - float(exp_params["near_clip"])) < 0.0001 and pm.blue_portal.last_near_clip <= PortalMathRef.PORTAL_NEAR_CLIP_MAX + 0.0001, "blue 포탈 가상 카메라 near = 새 작은 near(≤ 출구 평면 거리)", "near=%.3f h=%.3f" % [pm.blue_portal.last_near_clip, float(exp_params["camera_to_exit_plane"])])
+	check(pm.blue_portal.last_clip_plane.is_equal_approx(oplane), "blue 포탈 가상 카메라의 클리핑 평면 = 출구(orange) 포탈 평면")
+
+	pm.withdraw_portal(PortalNodeRef.PortalColor.BLUE)
+	check(int(tile_mat.get_shader_parameter("portal_clip_count")) == 0 and int(carbon_mat.get_shader_parameter("portal_clip_count")) == 0, "포탈 1개 회수 시 평면 클리핑 해제(count 0)")
+	pm.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	check(int(tile_mat.get_shader_parameter("portal_clip_count")) == 2, "다시 설치 시 평면 클리핑 재동기화(count 2)")
+	pm.clear_all()
+	check(int(tile_mat.get_shader_parameter("portal_clip_count")) == 0, "clear_all 후 평면 클리핑 꺼짐")
+
+
+func _test_v123_stage33_oblique_view() -> void:
+	print("  [25-3] 3-3 「베일의 시험장」 좌우 벽 포탈 비스듬한 시야 — 방 바닥·벽 보존, 호스트 벽만 클리핑")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(11), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+	var s_left: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var s_right: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var r_b := pm.try_place_from_hit(_face_hit(s_left, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r_o := pm.try_place_from_hit(_face_hit(s_right, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r_b.get("valid", false)) and bool(r_o.get("valid", false)) and pm.both_active(), "3-3 좌우 방 벽에 1.0x 포탈 2개 설치")
+	var bp: PortalNode = pm.blue_portal
+	var op: PortalNode = pm.orange_portal
+	var viewer_pos := Vector3(2.4, 1.7, 1.2)
+	var viewer_xf := Transform3D(Basis.looking_at((bp.global_position - viewer_pos).normalized(), Vector3.UP), viewer_pos)
+	var pr := PortalMathRef.compute_portal_camera_params(viewer_xf, bp.global_transform, op.global_transform, 1.0, 1.0, Vector2i(1280, 720), 0.5)
+	var cxf: Transform3D = pr["transform"]
+	var c_fwd := -cxf.basis.z.normalized()
+	var near_v: float = float(pr["near_clip"])
+	var clip_plane: Vector4 = pr["clip_plane"]
+	var room_ok := true
+	var samples := 0
+	var bad_sample := ""
+	for px in [-6.0, -2.0, 0.0, 3.0, 6.0]:
+		for py in [0.0, 2.0, 5.0, 9.0]:
+			for pz in [-12.0, -6.0, 0.0, 6.0, 12.0]:
+				var pt := Vector3(px, py, pz)
+				if PortalMathRef.plane_signed_distance(clip_plane, pt) <= 0.05:
+					continue
+				var t_pt: float = (pt - cxf.origin).dot(c_fwd)
+				if t_pt <= 0.0:
+					continue
+				samples += 1
+				if t_pt <= near_v + 0.0001 or PortalMathRef.should_clip_fragment(cxf.origin, pt, clip_plane):
+					room_ok = false
+					if bad_sample == "":
+						bad_sample = "pt=%s t=%.3f near=%.3f" % [str(pt), t_pt, near_v]
+	check(room_ok and samples >= 50, "3-3 출구 방 안쪽 격자점 전부가 near·클리핑에 잘리지 않음(비스듬한 시야)", "samples=%d %s" % [samples, bad_sample])
+	var host_pt: Vector3 = op.global_transform * Vector3(0.0, 0.0, -0.2)
+	check(PortalMathRef.should_clip_fragment(cxf.origin, host_pt, clip_plane), "3-3 출구 호스트 벽 뒤 0.2m 지점은 가상 카메라에서 클리핑(벽 뒷면 미노출)")
+	check(not PortalMathRef.should_clip_fragment(viewer_pos, host_pt, clip_plane), "3-3 메인 카메라 시점(평면 앞)에서는 같은 벽이 클리핑되지 않음")
+	check(int(chamber._mat_portalable_tile.get_shader_parameter("portal_clip_count")) == 2, "3-3 타일 셰이더에 출구 평면 2개 활성")
+	pm.clear_all()

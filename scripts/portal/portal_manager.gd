@@ -10,6 +10,8 @@ const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 const PortalNodeRef = preload("res://scripts/portal/portal_node.gd")
 const UNIFIED_PORTAL_COLOR := Color("#3ec8ff")
 const NO_AIM_REASON := "해제할 포탈을 바라보고 Q를 누르세요"
+## v1.2.3: 포탈 평면 클리핑 셰이더 유니폼을 받는 블록 그룹(ChamberBuilder가 모든 타일·카본 블록에 등록)
+const PORTAL_CLIP_BLOCK_GROUP := "portal_clip_blocks"
 
 signal portal_placed(color: int, portal: PortalNode)
 signal portal_rejected(color: int, reason: String)
@@ -154,6 +156,7 @@ func clear_all() -> void:
 		blue_portal.safe_withdraw()
 	if orange_portal != null:
 		orange_portal.safe_withdraw()
+	_sync_portal_clip_planes()
 	emit_signal("portals_cleared")
 
 
@@ -170,6 +173,7 @@ func withdraw_portal(preferred_color: int = -1) -> Dictionary:
 	var other: PortalNode = orange_portal if col == PortalNodeRef.PortalColor.BLUE else blue_portal
 	if other != null:
 		other.configure_rendering(subviewport_enabled, viewport_tex_size, lod_distance, portal_res_scale)
+	_sync_portal_clip_planes()
 	emit_signal("portal_withdrawn", col, ejected)
 	return {"ok": true, "color": col, "ejected": ejected, "aimed": true}
 
@@ -361,12 +365,50 @@ func try_place_from_hit(hit: Dictionary, preferred_up: Vector3, color: int, desi
 	var other: PortalNode = orange_portal if color == PortalNodeRef.PortalColor.BLUE else blue_portal
 	if other != null:
 		other.configure_rendering(subviewport_enabled, viewport_tex_size, lod_distance, portal_res_scale)
+	_sync_portal_clip_planes()
 	emit_signal("portal_placed", color, target)
 	return eval
 
 
+## v1.2.3: 활성 포탈 쌍의 출구 평면 2개를 모든 블록 셰이더에 전달한다.
+## 포탈 가상 카메라(SubViewport, cull_mask 1)가 출구 평면 뒤에 있을 때만 블록 셰이더가
+## 출구 평면보다 뒤에 있는 호스트 벽·인접 블록 프래그먼트를 discard한다(비스듬한 시선에서도 방을 자르지 않음).
+## 메인·에디터 카메라(cull_mask 1|2)는 레이어 2(포탈 비주얼)를 보므로 클리핑 대상에서 제외된다.
+func sync_clip_planes() -> void:
+	_sync_portal_clip_planes()
+
+
+func _sync_portal_clip_planes() -> void:
+	if not is_inside_tree():
+		return
+	var planes: Array = []
+	if both_active():
+		planes.append(blue_portal.portal_clip_plane())
+		planes.append(orange_portal.portal_clip_plane())
+	var seen_materials: Dictionary = {}
+	for node in get_tree().get_nodes_in_group(PORTAL_CLIP_BLOCK_GROUP):
+		if not is_instance_valid(node) or not (node is Node3D):
+			continue
+		var mesh := (node as Node3D).get_node_or_null("Mesh") as MeshInstance3D
+		if mesh == null:
+			continue
+		var mat := mesh.material_override as ShaderMaterial
+		if mat == null:
+			continue
+		var mid := mat.get_instance_id()
+		if seen_materials.has(mid):
+			continue
+		seen_materials[mid] = true
+		mat.set_shader_parameter("portal_clip_count", planes.size())
+		mat.set_shader_parameter("portal_clip_plane0", planes[0] if planes.size() > 0 else Vector4(0.0, 0.0, 1.0, 1000000.0))
+		mat.set_shader_parameter("portal_clip_plane1", planes[1] if planes.size() > 1 else Vector4(0.0, 0.0, 1.0, 1000000.0))
+		mat.set_shader_parameter("portal_clip_cam_eps", PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON)
+		mat.set_shader_parameter("portal_clip_frag_eps", PortalMathRef.PORTAL_CLIP_PLANE_EPSILON)
+
+
 func update_portal_cameras(viewer_cam: Camera3D, delta := 0.016, current_fps := 60.0) -> void:
 	if not both_active() or viewer_cam == null:
+		_sync_portal_clip_planes()
 		return
 
 	# 저FPS 자동 폴백 감시
@@ -391,6 +433,7 @@ func update_portal_cameras(viewer_cam: Camera3D, delta := 0.016, current_fps := 
 		p.evaluate_lod(vpos, in_frust, occluded, delta, low_fps_fallback_active)
 		if p.lod_state != "closed_vortex":
 			p.update_portal_camera(viewer_cam, vp_size)
+	_sync_portal_clip_planes()
 
 
 func _is_portal_occluded(space: PhysicsDirectSpaceState3D, from: Vector3, portal: PortalNode) -> bool:

@@ -1,9 +1,10 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.2.2 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.2.3 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
 ## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
 ## - [v1.2.1] 몸집 고려 문턱 판정(낮은 블록 앞면 포탈 진입 수정) · 3-1 단차 제거/출구 바닥화 · 전용 포탈 패널 제거 · 1m 타일/카본 재질 · 포탈 시야 개선
 ## - [v1.2.2] 월드 상시 라벨 제거(기물·포탈 → Tab 조준 정보 전용) · 정보 숫자 정합 테스트 · HDRI 배경 노출(삼각대)·포탈 너머 배경 수정
+## - [v1.2.3] 비스듬한 시선 포탈 화면 검은 잘림 근본 수정 — near 축소 + 출구 평면 프래그먼트 클리핑(타일·카본 셰이더)
 ## - [v1.1.2] 포탈 색 통일 · 기본 벽/바닥/천장/플랫폼 포탈 가능 · 큐브 밑 바닥 스냅 설치 · 바닥 포탈 진입 · 바라보는 포탈만 Q 회수
 ## - [A] CrashReporter 브레드크럼 · 자동 크래시 복구 팝업 · Android 안전 모드
 ## - [B] F1 개발자 패널 (입력 잠금 · 동적 PALETTE 스폰 · 상호작용 테스트) · F3 디버그 오버레이 · F5 핫리로드
@@ -630,7 +631,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.2.2",
+		"app_version": "1.2.3",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
@@ -771,6 +772,8 @@ func _apply_fixed_portals_from_chamber() -> void:
 		target.place(pos, basis, p_scale)
 	if portal_mgr.blue_portal != null:
 		portal_mgr.apply_render_config(portal_mgr.subviewport_enabled, portal_mgr.viewport_tex_size, portal_mgr.lod_distance, portal_mgr.portal_res_scale, portal_mgr.low_fps_auto_fallback)
+	# v1.2.3: 고정 포탈 배치 직후에도 블록 셰이더 평면 클리핑을 동기화
+	portal_mgr.sync_clip_planes()
 
 
 func start_stage(stage_id: int) -> void:

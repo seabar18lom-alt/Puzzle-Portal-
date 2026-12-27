@@ -3,7 +3,8 @@ extends Node3D
 ## 3D 포탈 인스턴스 (v1.2.0: 호스트 콜라이더 문턱 예외 "진짜 뚫림" + 평면 통과 판정 + 통일 색 #3ec8ff).
 ## - 재귀 깊이 1 제한 (레이어 1 월드 / 레이어 2 포탈 표면 분리)
 ## - 거리 기반 LOD (기본 7m): 멀거나 프러스텀/벽 뒤면 발광 볼텍스 + UPDATE_DISABLED(부하 0), 진입 시 0.4초 열림 연출 + SubViewport 활성
-## - 배율 시야 보정: 출구 배율 기준 near clip/최소 이격 보정 + 작은 출구(0.1x~0.5x) 최소 해상도 보장
+## - 배율 시야 보정: 출구 배율 기준 최소 이격 보정 + 작은 출구(0.1x~0.5x) 최소 해상도 보장
+## - v1.2.3: near는 카메라-출구 평면 거리 이하의 작은 값, 출구 평면 뒤 호스트 벽은 타일/카본 셰이더 평면 클리핑
 ## - 물리 판정(Area3D)은 LOD 상태와 무관하게 항상 동일 작동, 회수(Q) 시 통과 중 물체 안전 배출
 ## - v1.1.2: 바닥/천장 포탈은 몸 중심이 아니라 발/머리 기준(침입 좌표 p)으로 판정 → 서 있기만 해도 진입
 ## - v1.1.2: 출구 포탈은 물체가 트리거 밖으로 빠져나갈 때까지 재진입 잠금(바닥→바닥 왕복 방지)
@@ -70,7 +71,9 @@ var lod_distance: float = 7.0
 var lod_state: String = "closed_vortex" # closed_vortex | opening | open_subviewport
 var lod_open_progress: float = 0.0
 var last_viewer_distance: float = 999.0
-var last_near_clip: float = 0.08
+## v1.2.3: near는 작은 상수값(카메라-출구 평면 거리 이하) — 출구 평면 뒤 호스트 블록은 블록 셰이더가 자른다
+var last_near_clip: float = 0.03
+var last_clip_plane: Vector4 = Vector4(0.0, 0.0, 1.0, 0.0)
 var last_viewport_size: Vector2i = Vector2i(384, 576)
 var synced_fov: float = 75.0
 var synced_gamma: float = 1.0
@@ -120,6 +123,12 @@ func _exit_tree() -> void:
 
 func accent_color() -> Color:
 	return UNIFIED_ACCENT_COLOR
+
+
+## v1.2.3: 이 포탈의 평면을 블록 셰이더용 평면식 (n.x, n.y, n.z, -n·origin)으로 반환한다.
+## 포탈 가상 카메라가 이 평면 뒤에 있을 때, 이 평면보다 뒤에 있는 블록 조각은 discard된다.
+func portal_clip_plane() -> Vector4:
+	return PortalMathRef.portal_clip_plane_vec4(global_transform)
 
 
 ## v1.2.2: Tab 조준 정보 — 포탈은 물리 바디가 없어 시선 레이와 포탈 평면(개구부)의 교차로 판정한다.
@@ -662,6 +671,7 @@ func update_portal_camera(viewer_cam: Camera3D, base_vp_size := Vector2i(1280, 7
 		portal_res_scale
 	)
 	last_near_clip = float(params["near_clip"])
+	last_clip_plane = params["clip_plane"]
 	last_viewport_size = params["viewport_size"]
 	var cam_xf: Transform3D = params["transform"]
 	if render_mode == "subviewport" and _portal_cam != null and is_instance_valid(_portal_cam):
