@@ -1,11 +1,34 @@
-# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.2.3 — 1인칭 3D + 창작모드
+# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.3.0 — 비주얼 패스 (포탈·스킬 이펙트·UI·기물 모델)
 
 **색 통일 포탈의 크기 비율(`0.5x ~ 2.0x`)**에 따라 통과한 플레이어·사물의 **크기·이동속도·점프력**이 물리적으로 변환되는 **진짜 1인칭 3D 퍼즐 게임**입니다. (무게 `kg`는 포탈 통과 시 불변)
 
 - 엔진: **Godot 4.7.2** (GDScript · 3D `CharacterBody3D` + `Camera3D` + 거리 LOD `SubViewport` 포탈 투과 · GL Compatibility)
-- 버전: **v1.2.3** — **비스듬한 시선에서 포탈 화면 검은 잘림(삼각형) 근본 수정 — near 축소 + 출구 평면 프래그먼트 클리핑** + v1.2.2 기능 전체 유지
+- 버전: **v1.3.0 비주얼 패스** — **프로시저럴 3D 포탈 프레임/볼텍스 셰이더 + 열기·닫기 연출 · 스킬 6종 이펙트 · HUD·스킬 아이콘 리디자인 · 보안 게이트/출구 아치/발판/상자·구형 3D 모델** + v1.2.3(포탈 화면 검은 잘림 수정) 기능 전체 유지
 - 플랫폼: **Windows 64비트 EXE** · **Android APK (디버그 서명)** — GitHub Actions 자동 검증·빌드·릴리스
 - 기존 2D/2.5D 사이드뷰 버전(`v0.1.0 ~ v0.3.0`)은 Git 태그 `v0.3.0` 및 [`docs/legacy-2d/`](docs/legacy-2d/README.md)에 보존되어 있습니다.
+
+---
+
+## v1.3.0 비주얼 패스 (2026-12-28)
+
+> 사용자 지시: "포탈 자체·이펙트·스킬·UI", "포탈 열 때 애니메이션", "기물 모델링 — 문·상자·구형·무거운 거·가벼운 거 다". (손/팔 애니메이션은 다음 작업)
+
+- **포탈 자체 (3D 모델 + 셰이더 + 열기/닫기)**: 평면+얇은 테두리에서 **베벨 메탈 링·모서리 장치 하우징·상단 이미터 포드·하단 앵커·측면 클램프·볼트·뒷판 하우징**을 `ArrayMesh` 프로시저럴 모델로 빌드(metalplates006 알베도·노멀·러프니스 PBR). 표면 셰이더는 **스월 왜곡·심도 있는 볼텍스·RIM 발광·에너지 FBM 노이즈·프레넬(시선 각도) 반사·원형 열림 웨이브·통과 파동 링·배율 변조 파동**을 한 번에 처리. 설치(`E`) 시 0.3초 원형 펼침+프레임 전개+**링 스위프**+**GPUParticles3D 버스트**, 회수(`Q`) 시 수렴 후 소멸. 그래픽 품질 프리셋(`low/medium/high`)에 따라 파티클 수(14/32/56)·숨김·스월 강도(0.35/0.6/0.75)를 자동 조절.
+- **스킬 6종 이펙트**:
+  - `portal_transit` 위상 통과 — 포탈 표면 링 파동 + 파티클 + HUD 전면 리플.
+  - `portal_place` 포탈 설치 — 0.3초 충전 링(크로스헤어 원형 게이지) + 홀로그램 고스트(테두리·모서리 브래킷·스캔·하단부터 차오르는 충전 + `charge` 셰이더) + 설치 패널.
+  - `object_manip` 염력 집기·투척 — 조준 대상 회전 에너지 필드 링(집기 가능 민트/중량 거부 붉음), 집은 물체 주위 링 + 홀드 포인트→물체 에너지 테더, 투척/놓기 시 확산 링 버스트.
+  - `portal_recall` 포탈 회수 — 카메라→포탈 회수 빔 + 수렴 링 + HUD 수렴 피드백(실패 시 붉은 거부 피드백).
+  - `scale_shift` 배율 변조 — 설치된 포탈 가장자리 `scale_wave` 물결 + 크로스헤어 펄스 + 중앙 배율 팝업(`1.25x`) + 스크린 링.
+  - `momentum_mastery` 청출어람 위상 제어 — 통과 직후 카메라 FOV 가속 킥 + 부드러운 롤 + 골드 스트릭 + HUD 리플 강조(미해금 스테이지에서는 적용 안 됨).
+  - 스킬 해금 시 아이콘·이름·단축키가 담긴 **해금 배너** + 좌측 스킬 레일 하이라이트.
+- **UI·아이콘**: `assets/icons/skills/`에 **스킬 아이콘 6종**(128px·256px, PIL 프로그래머틱 — 베벨 카드·글로우·모서리 브래킷). 상단 유리 정보 칩 바, 동적 크로스헤어(조준 브래킷·포탈 2슬롯 아크·충전 링·발사 플래시·배율 펄스), 좌측 스킬 레일(아이콘·단축키·잠금/해금·발동 하이라이트), 아이콘 카드 스킬 트리, 색 스와치 퀵슬롯, 토스트 알약·자막·힌트 패널 리디자인.
+- **기물 3D 모델**: **보안 게이트**(베벨 금속 문틀·문짝 2장·X 브레이스·중앙 잠금 코어·육각/그리드 에너지 필드 — 열림 시 민트, 잠김 시 붉음), **출구 아치**(회전체 메탈 링·4방향 브래킷·발광 트림·에너지 막 소용돌이·플랫폼), **압력 발판**(베벨 받침·범퍼·볼트·테크 패드 발광), **상자/구형 기물 3등급** —
+  - 경량(`inventory_item`, 0.1~0.5kg): 밝은 속 빈 플라스틱 크레이트/광택 오브 + 밝은 발광 라인,
+  - 중형(10kg 실험 큐브): 밝은 강철 산업용 크레이트 + 포스트·테두리 레일 + 모서리 포인트,
+  - 중량(`heavy_prop`, 50kg): 두꺼운 모서리 아머·금속판·볼트·붉은 코어 밴드·3단 무게 바(들기 불가).
+  - **크기·무게·충돌·Tab 정보·물리 계약 수치는 그대로**(시각 메시만 교체, 메시는 0.85m 기준 1회 빌드 후 `_visual_root.scale=cube_scale`).
+- **검증**: 헤드리스 **692 passed, 0 failed** (v1.2.3 593 + v1.3.0 99), `--selftest` ALL OK. Xvfb+llvmpipe 실제 렌더 스크린샷 20장으로 모델·셰이더·HUD를 육안 확인(`tools/run_capture.sh`, `tools/capture_v130.gd`).
 
 ---
 
@@ -132,9 +155,13 @@ scripts/
     stage_serializer.gd           JSON v1 직렬화·엄격 검증·inventory 하위 호환
     custom_stage_store.gd         user://custom_stages/ 및 res://levels/custom/ CRUD
     creative_editor.gd            1인칭 Noclip 비행 에디터·그리드 스냅·Undo/Redo
+  fx/
+    skill_fx.gd                   월드 스킬 이펙트(염력 조준 필드·테더·회수 빔·확산 링 버스트)
+    prop_model_builder.gd         기물 프로시저럴 모델(게이트·출구 아치·발판·크레이트/오브 3등급 + 셰이더)
   portal/
+    portal_frame_builder.gd       포탈 프로시저럴 3D 프레임(베벨 링·장치부·발광 트림·뒷판·스위프)
     portal_math.gd                3D 포탈 기저·무게 불변 스케일·재귀 1·배율 시야 near/평면 클리핑·다단계 Bump 수학
-    portal_node.gd                7m 거리 LOD SubViewport + 문턱 충돌 예외 + 발광 볼텍스 폴백 + 안전 회수
+    portal_node.gd                7m 거리 LOD SubViewport + 문턱 충돌 예외 + 볼텍스/프레넬 셰이더 + 열기/닫기 연출
     portal_manager.gd             통일 포탈 관리·Bump 배치·조준 Q 회수·고스트 프리뷰·저FPS 자동 폴백
   player/
     player_controller.gd          1인칭 CharacterBody3D (뷰모델 제거·앉기/달리기·잡기/던지기·노클립/무적)
@@ -146,11 +173,14 @@ scripts/
   ui/
     ui_theme.gd / hud.gd / menu.gd / touch_controls.gd / editor_ui.gd
     crash_dialog.gd / debug_overlay.gd / dev_panel.gd
+assets/icons/skills/              스킬 아이콘 6종 (128px·256px PNG)
+tools/
+  gen_skill_icons.py              스킬 아이콘 생성기(PIL) · capture_v130.gd/run_capture.sh — Xvfb 실제 렌더 스크린샷
 tests/
-  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (593 checks)
+  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (692 checks)
 docs/
   legacy-2d/                      v0.1.0~v0.3.0 2D 버전 기록
-  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md / v1.2.0.md / v1.2.1.md / v1.2.2.md / v1.2.3.md
+  release-notes-v1.0.0.md ~ v1.2.3.md / v1.3.0.md
 ```
 
 ---
@@ -169,5 +199,5 @@ godot --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk
 
 ## 다운로드 · 라이선스
 
-- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.2.3-win64.exe` 또는 `PortalPuzzle-v1.2.3-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
+- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.3.0-win64.exe` 또는 `PortalPuzzle-v1.3.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
 - 외부 CC0/OFL 에셋 출처는 [`CREDITS.md`](CREDITS.md)를 참고하세요.

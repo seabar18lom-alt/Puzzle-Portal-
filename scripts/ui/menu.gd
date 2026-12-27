@@ -197,7 +197,7 @@ func show_settings(from_pause: bool) -> void:
 	visible = true
 	_clear_content()
 
-	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.2.3)", UiThemeRef.CYAN, 22)
+	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.3.0)", UiThemeRef.CYAN, 22)
 	if _settings == null:
 		return
 	var is_mobile := SettingsRef.is_mobile_platform()

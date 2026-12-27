@@ -1,6 +1,7 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.2.3 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.3.0 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## - [v1.3.0] 비주얼 패스 — 포탈 3D 프레임/볼텍스 셰이더/열기·닫기 연출 · 스킬 6종 이펙트 · HUD·스킬 아이콘 · 기물 3D 모델
 ## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
 ## - [v1.2.1] 몸집 고려 문턱 판정(낮은 블록 앞면 포탈 진입 수정) · 3-1 단차 제거/출구 바닥화 · 전용 포탈 패널 제거 · 1m 타일/카본 재질 · 포탈 시야 개선
 ## - [v1.2.2] 월드 상시 라벨 제거(기물·포탈 → Tab 조준 정보 전용) · 정보 숫자 정합 테스트 · HDRI 배경 노출(삼각대)·포탈 너머 배경 수정
@@ -640,7 +641,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.2.3",
+		"app_version": "1.3.0",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
