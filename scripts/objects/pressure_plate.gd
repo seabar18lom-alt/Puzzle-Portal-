@@ -17,6 +17,11 @@ var _pad_mesh: MeshInstance3D
 var _pad_mat: StandardMaterial3D
 var _label_3d: Label3D
 var _area: Area3D
+## v1.3.0 비주얼 패스 — 베벨 베이스·테크 패드·발광 오버레이
+var _base_mesh: MeshInstance3D
+var _pad_glow_mesh: MeshInstance3D
+var _pad_glow_mat: ShaderMaterial
+var _pulse_t: float = 0.0
 
 
 func setup(p_id: String, p_pos: Vector3, p_req_mass: float = 8.0, p_size := Vector2(2.2, 2.2), p_latched := false) -> void:
@@ -48,30 +53,68 @@ func _build_plate() -> void:
 	base_col.position = Vector3(0.0, 0.06, 0.0)
 	base_body.add_child(base_col)
 
-	var rim_mesh := MeshInstance3D.new()
-	var rim_box := BoxMesh.new()
-	rim_box.size = base_box.size
-	rim_mesh.mesh = rim_box
-	rim_mesh.position = Vector3(0.0, 0.06, 0.0)
+	# 1) 베벨 금속 받침 + 모서리 범퍼·볼트
+	_base_mesh = MeshInstance3D.new()
+	_base_mesh.name = "PlateBaseMesh"
+	_base_mesh.mesh = PropModelBuilder.build_plate_base(plate_size)
 	var rim_mat := StandardMaterial3D.new()
-	rim_mat.albedo_color = Color(0.14, 0.18, 0.25)
-	rim_mat.roughness = 0.45
-	rim_mesh.material_override = rim_mat
-	add_child(rim_mesh)
+	rim_mat.albedo_color = Color(0.52, 0.58, 0.72)
+	rim_mat.metallic = 0.62
+	rim_mat.roughness = 0.70
+	rim_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	if ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg"):
+		rim_mat.albedo_texture = load("res://assets/textures/metalplates006_albedo.jpg")
+		rim_mat.uv1_scale = Vector3(1.2, 1.2, 1.2)
+	if ResourceLoader.exists("res://assets/textures/metalplates006_normal.jpg"):
+		rim_mat.normal_enabled = true
+		rim_mat.normal_texture = load("res://assets/textures/metalplates006_normal.jpg")
+	rim_mat.normal_scale = 1.0
+	_base_mesh.material_override = rim_mat
+	add_child(_base_mesh)
 
+	# 2) 압력 패드 (베벨 + 상태 색)
 	_pad_mesh = MeshInstance3D.new()
 	_pad_mesh.name = "PlatePad"
-	var pad_box := BoxMesh.new()
-	pad_box.size = Vector3(plate_size.x, 0.10, plate_size.y)
-	_pad_mesh.mesh = pad_box
+	_pad_mesh.mesh = PropModelBuilder.build_plate_pad(plate_size)
 	_pad_mesh.position = Vector3(0.0, 0.14, 0.0)
 	_pad_mat = StandardMaterial3D.new()
-	_pad_mat.albedo_color = Color("#ff6b7a")
+	_pad_mat.albedo_color = Color(0.22, 0.08, 0.10)
+	_pad_mat.metallic = 0.35
+	_pad_mat.roughness = 0.35
 	_pad_mat.emission_enabled = true
 	_pad_mat.emission = Color("#ff6b7a")
 	_pad_mat.emission_energy_multiplier = 0.9
 	_pad_mesh.material_override = _pad_mat
 	add_child(_pad_mesh)
+
+	# 3) 패드 위 발광 오버레이 (격자·모서리 브래킷·중앙 다이아몬드 펄스)
+	_pad_glow_mat = ShaderMaterial.new()
+	var gsh := Shader.new()
+	gsh.code = PropModelBuilder.PLATE_PAD_SHADER
+	_pad_glow_mat.shader = gsh
+	_pad_glow_mat.set_shader_parameter("pad_color", Color("#ff6b7a"))
+	_pad_glow_mat.set_shader_parameter("active", 0.0)
+	_pad_glow_mesh = MeshInstance3D.new()
+	_pad_glow_mesh.name = "PlatePadGlow"
+	var gq := QuadMesh.new()
+	gq.size = Vector2(plate_size.x * 0.94, plate_size.y * 0.94)
+	_pad_glow_mesh.mesh = gq
+	_pad_glow_mesh.material_override = _pad_glow_mat
+	_pad_glow_mesh.rotation.x = -PI * 0.5
+	_pad_glow_mesh.position = Vector3(0.0, 0.056, 0.0)
+	_pad_glow_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_pad_mesh.add_child(_pad_glow_mesh)
+
+	# 4) 상태 광원
+	var light := OmniLight3D.new()
+	light.name = "PlateGlowLight"
+	light.position = Vector3(0.0, 0.5, 0.0)
+	light.omni_range = maxf(plate_size.x, plate_size.y) * 1.3
+	light.light_energy = 0.7
+	light.light_color = Color("#ff6b7a")
+	light.shadow_enabled = false
+	add_child(light)
+	_plate_light = light
 
 	_area = Area3D.new()
 	_area.name = "PlateSensor"
@@ -99,6 +142,19 @@ func _build_plate() -> void:
 	_label_3d.outline_modulate = Color(0.02, 0.03, 0.06, 0.95)
 	_label_3d.outline_size = 8
 	add_child(_label_3d)
+
+
+var _plate_light: OmniLight3D
+
+
+func _process(delta: float) -> void:
+	_pulse_t += delta
+	if _pad_mat != null:
+		var base_e := 1.0 if is_active else 0.45
+		_pad_mat.emission_energy_multiplier = base_e + 0.25 * sin(_pulse_t * (5.5 if is_active else 2.6))
+	if _plate_light != null:
+		var base_l := 1.0 if is_active else (0.7 if current_mass > 0.01 else 0.45)
+		_plate_light.light_energy = base_l + 0.15 * sin(_pulse_t * (5.5 if is_active else 2.6))
 
 
 func _on_body_entered(body: Node3D) -> void:
@@ -157,11 +213,16 @@ func reset_plate() -> void:
 
 
 func _refresh_visuals() -> void:
+	var col := Color("#38e0a0") if is_active else (Color("#ff9a3c") if current_mass > 0.1 else Color("#ff6b7a"))
 	if _pad_mat != null:
-		var col := Color("#38e0a0") if is_active else (Color("#ff9a3c") if current_mass > 0.1 else Color("#ff6b7a"))
-		_pad_mat.albedo_color = col
+		_pad_mat.albedo_color = col.darkened(0.62)
 		_pad_mat.emission = col
-		_pad_mat.emission_energy_multiplier = 1.8 if is_active else 0.85
+		_pad_mat.emission_energy_multiplier = 1.0 if is_active else 0.5
+	if _pad_glow_mat != null:
+		_pad_glow_mat.set_shader_parameter("pad_color", col)
+		_pad_glow_mat.set_shader_parameter("active", 1.0 if is_active else 0.0)
+	if _plate_light != null:
+		_plate_light.light_color = col
 	if _pad_mesh != null:
 		_pad_mesh.position.y = 0.09 if is_active else 0.14
 	if _label_3d != null:

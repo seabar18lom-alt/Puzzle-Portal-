@@ -26,6 +26,13 @@ var inventory_item_meta: Dictionary = {}
 var _mesh_inst: MeshInstance3D
 var _col_shape: CollisionShape3D
 var _mat: StandardMaterial3D
+## v1.3.0 비주얼 패스 — 베벨 크레이트/테크 오브 모델
+var _visual_root: Node3D
+var _trim_inst: MeshInstance3D
+var _glow_inst: MeshInstance3D
+var _trim_mat: StandardMaterial3D
+var _glow_mat: StandardMaterial3D
+var _glow_pulse: float = 0.0
 
 
 func _ready() -> void:
@@ -68,6 +75,8 @@ func setup(
 	position = p_pos
 	if is_inside_tree():
 		_apply_shape_physics_material()
+		if _visual_root != null:
+			_rebuild_visual_meshes()
 		_rebuild_shape_nodes()
 		set_cube_scale(p_scale)
 
@@ -89,47 +98,175 @@ func _apply_shape_physics_material() -> void:
 	physics_material_override = pm
 
 
+func _mass_style() -> String:
+	if origin_kind == "heavy_prop" or base_mass >= 25.0:
+		return "heavy"
+	if origin_kind == "inventory_item" or base_mass < 1.0:
+		return "light"
+	return "medium"
+
+
 func _build_visuals() -> void:
 	_col_shape = CollisionShape3D.new()
 	_col_shape.name = "CubeCollider"
 	add_child(_col_shape)
 
+	# v1.3.0: 모든 시각 메시는 _visual_root 아래에 두고 cube_scale 로 균일 스케일한다.
+	# (메시는 기준 크기 0.85m 로 한 번만 빌드 — 포탈 통과로 배율이 바뀔 때 메시 재생성 없음)
+	_visual_root = Node3D.new()
+	_visual_root.name = "CubeVisualRoot"
+	add_child(_visual_root)
+
+	_mat = StandardMaterial3D.new()
+	_trim_mat = StandardMaterial3D.new()
+	_glow_mat = StandardMaterial3D.new()
+
 	_mesh_inst = MeshInstance3D.new()
 	_mesh_inst.name = "CubeMesh"
-	_mat = StandardMaterial3D.new()
-	_mat.albedo_color = Color(0.24, 0.27, 0.34) if origin_kind == "heavy_prop" else item_color.lightened(0.35)
-	_mat.metallic = 0.72 if origin_kind == "heavy_prop" else 0.25
-	_mat.roughness = 0.35
-	_mat.emission_enabled = true
-	_mat.emission = Color("#ff6b7a") if origin_kind == "heavy_prop" else item_color
-	_mat.emission_energy_multiplier = 0.25 if origin_kind == "heavy_prop" else 0.45
 	_mesh_inst.material_override = _mat
-	add_child(_mesh_inst)
-	# v1.2.2: 기물 위 상시 라벨(CubeInfoLabel) 제거 — 이름·배율·무게는 Tab(꾹 누르기) 조준 정보 패널에서만 보여 준다.
-	# (보이기용 자식 노드가 RigidBody3D에 달려 있어 블록이 구르면 글자도 같이 구르던 문제의 근본 해결)
+	_visual_root.add_child(_mesh_inst)
 
+	_trim_inst = MeshInstance3D.new()
+	_trim_inst.name = "CubeTrimMesh"
+	_trim_inst.material_override = _trim_mat
+	_visual_root.add_child(_trim_inst)
+
+	_glow_inst = MeshInstance3D.new()
+	_glow_inst.name = "CubeGlowMesh"
+	_glow_inst.material_override = _glow_mat
+	_glow_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_visual_root.add_child(_glow_inst)
+
+	_rebuild_visual_meshes()
 	_rebuild_shape_nodes()
+	# v1.2.2: 기물 위 상시 라벨(CubeInfoLabel) 제거 — 이름·배율·무게는 Tab(꾹 누르기) 조준 정보 패널에서만 보여 준다.
+
+
+func _rebuild_visual_meshes() -> void:
+	if _visual_root == null or _mesh_inst == null:
+		return
+	var style := _mass_style()
+	var unit := PortalMathRef.BASE_CUBE_SIZE
+	# 형태별 메시
+	if shape_kind == "sphere":
+		var sph := SphereMesh.new()
+		sph.radius = unit * 0.5
+		sph.height = unit
+		sph.radial_segments = 32
+		sph.rings = 16
+		_mesh_inst.mesh = sph
+		_trim_inst.mesh = PropModelBuilder.build_orb_trim(style)
+		_glow_inst.mesh = PropModelBuilder.build_orb_glow(style)
+	else:
+		_mesh_inst.mesh = PropModelBuilder.build_crate_body(style)
+		_trim_inst.mesh = PropModelBuilder.build_crate_trim(style)
+		_glow_inst.mesh = PropModelBuilder.build_crate_glow(style)
+
+	# 본체 재질 — 무게 등급별 질감
+	_mat.roughness = 0.85
+	_mat.normal_enabled = false
+	_mat.albedo_texture = null
+	_mat.rim_enabled = false
+	_mat.clearcoat_enabled = false
+	_trim_mat.albedo_texture = null
+	_trim_mat.normal_enabled = false
+	_trim_mat.metallic = 0.8
+	_trim_mat.roughness = 0.35
+	_trm_setup(style)
+	# 본체 재질
+	if style == "heavy":
+		_mat.albedo_color = Color(0.20, 0.23, 0.30)
+		_mat.metallic = 0.90
+		_mat.roughness = 0.82
+		_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg"):
+			_mat.albedo_texture = load("res://assets/textures/metalplates006_albedo.jpg")
+			_mat.uv1_scale = Vector3(0.9, 0.9, 0.9)
+		if ResourceLoader.exists("res://assets/textures/metalplates006_normal.jpg"):
+			_mat.normal_enabled = true
+			_mat.normal_texture = load("res://assets/textures/metalplates006_normal.jpg")
+			_mat.normal_scale = 1.2
+		_mat.emission_enabled = true
+		_mat.emission = Color("#ff5566")
+		_mat.emission_energy_multiplier = 0.05
+		_trim_mat.albedo_color = Color(0.07, 0.08, 0.11)
+		_trim_mat.metallic = 0.92
+		_trim_mat.roughness = 0.30
+		_glow_mat.albedo_color = Color(0.95, 0.35, 0.42)
+		_glow_mat.emission = Color("#ff5566")
+		_glow_mat.emission_energy_multiplier = 1.9
+		_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	elif style == "medium":
+		_mat.albedo_color = Color(0.52, 0.60, 0.76).lerp(item_color, 0.28)
+		_mat.metallic = 0.58
+		_mat.roughness = 0.42
+		_mat.emission_enabled = true
+		_mat.emission = item_color
+		_mat.emission_energy_multiplier = 0.16
+		_mat.rim_enabled = true
+		_mat.rim = 0.35
+		_mat.rim_tint = 0.6
+		_trim_mat.albedo_color = Color(0.11, 0.13, 0.18)
+		_trim_mat.metallic = 0.86
+		_trim_mat.roughness = 0.34
+		_glow_mat.albedo_color = item_color.lightened(0.35)
+		_glow_mat.emission = item_color
+		_glow_mat.emission_energy_multiplier = 1.7
+		_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	else:
+		# 경량 인벤토리 아이템 — 속 빈 밝은 플라스틱, 광택 + 은은한 자체 발광
+		_mat.albedo_color = item_color.lightened(0.22)
+		_mat.metallic = 0.05
+		_mat.roughness = 0.20
+		_mat.emission_enabled = true
+		_mat.emission = item_color
+		_mat.emission_energy_multiplier = 0.30
+		_mat.rim_enabled = true
+		_mat.rim = 0.55
+		_mat.rim_tint = 0.7
+		_mat.clearcoat_enabled = true
+		_mat.clearcoat = 0.6
+		_mat.clearcoat_roughness = 0.15
+		_trim_mat.albedo_color = item_color.lightened(0.48)
+		_trim_mat.metallic = 0.10
+		_trim_mat.roughness = 0.28
+		_trim_mat.emission_enabled = true
+		_trim_mat.emission = item_color
+		_trim_mat.emission_energy_multiplier = 0.18
+		_glow_mat.albedo_color = item_color.lightened(0.55)
+		_glow_mat.emission = item_color.lightened(0.25)
+		_glow_mat.emission_energy_multiplier = 1.35
+		_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_glow_mat.roughness = 0.25
+	_apply_visual_scale()
+
+
+func _trm_setup(_style: String) -> void:
+	# 트림 재질 공통 초기화(스타일별 값은 위에서 덮어쓴다)
+	_trim_mat.metallic = 0.85
+	_trim_mat.roughness = 0.35
+	_trim_mat.emission_enabled = false
+
+
+func _apply_visual_scale() -> void:
+	if _visual_root != null:
+		_visual_root.scale = Vector3.ONE * maxf(cube_scale, 0.001)
 
 
 func _rebuild_shape_nodes() -> void:
-	if _col_shape == null or _mesh_inst == null:
+	if _col_shape == null:
 		return
 	var sz := PortalMathRef.BASE_CUBE_SIZE * cube_scale
 	if shape_kind == "sphere":
 		var sph_col := SphereShape3D.new()
 		sph_col.radius = sz * 0.5
 		_col_shape.shape = sph_col
-		var sph_mesh := SphereMesh.new()
-		sph_mesh.radius = sz * 0.5
-		sph_mesh.height = sz
-		_mesh_inst.mesh = sph_mesh
 	else:
 		var box_col := BoxShape3D.new()
 		box_col.size = Vector3.ONE * sz
 		_col_shape.shape = box_col
-		var box_mesh := BoxMesh.new()
-		box_mesh.size = Vector3.ONE * sz
-		_mesh_inst.mesh = box_mesh
+	if _visual_root != null and _visual_root.get_child_count() > 0:
+		_apply_visual_scale()
 
 
 func set_cube_scale(new_scale: float) -> void:
@@ -144,13 +281,7 @@ func set_cube_scale(new_scale: float) -> void:
 			(_col_shape.shape as SphereShape3D).radius = sz * 0.5
 		elif _col_shape.shape is BoxShape3D:
 			(_col_shape.shape as BoxShape3D).size = Vector3.ONE * sz
-	if _mesh_inst != null:
-		if shape_kind == "sphere" and _mesh_inst.mesh is SphereMesh:
-			var sm: SphereMesh = _mesh_inst.mesh
-			sm.radius = sz * 0.5
-			sm.height = sz
-		elif _mesh_inst.mesh is BoxMesh:
-			(_mesh_inst.mesh as BoxMesh).size = Vector3.ONE * sz
+	_apply_visual_scale()
 	emit_signal("scale_changed", cube_scale, mass)
 
 
@@ -220,9 +351,12 @@ func reset_to_spawn() -> void:
 	set_cube_scale(spawn_scale)
 
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if global_position.y < -18.0:
 		reset_to_spawn()
+	if _glow_mat != null and _mass_style() == "heavy":
+		_glow_pulse += delta
+		_glow_mat.emission_energy_multiplier = 1.8 + 0.45 * sin(_glow_pulse * 4.2)
 
 
 func get_portal_state() -> Dictionary:

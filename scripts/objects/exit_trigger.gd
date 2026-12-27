@@ -18,6 +18,13 @@ const EXIT_BOX_CENTER := Vector3(0.0, 1.4, 0.0)
 var _area: Area3D
 var _glow_mat: StandardMaterial3D
 var _label_3d: Label3D
+var _membrane_mat: ShaderMaterial
+var _frame_mat: StandardMaterial3D
+var _frame_root: Node3D
+var _frame_mesh: MeshInstance3D
+var _trim_mesh: MeshInstance3D
+var _pad_trim_mesh: MeshInstance3D
+var _pulse_t: float = 0.0
 
 
 func setup(p_pos: Vector3, p_min_scale := 0.0, p_max_scale := 99.0, p_locked := false, p_ending := false) -> void:
@@ -35,37 +42,94 @@ func _ready() -> void:
 
 
 func _build_exit() -> void:
-	var frame := MeshInstance3D.new()
-	frame.name = "ExitFrameMesh"
-	var torus := TorusMesh.new()
-	torus.inner_radius = 1.05
-	torus.outer_radius = 1.28
-	frame.mesh = torus
-	frame.rotation.x = PI * 0.5
-	frame.position = Vector3(0.0, 1.35, 0.0)
+	_frame_root = Node3D.new()
+	_frame_root.name = "ExitArchRoot"
+	_frame_root.position = Vector3(0.0, 1.35, 0.0)
+	add_child(_frame_root)
+
+	# 1) 출구 아치 메탈 링 + 4방향 브래킷 + 크레스트
+	_frame_mat = StandardMaterial3D.new()
+	_frame_mat.albedo_color = Color(0.38, 0.46, 0.58)
+	_frame_mat.metallic = 0.85
+	_frame_mat.roughness = 0.85
+	_frame_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	if ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg"):
+		_frame_mat.albedo_texture = load("res://assets/textures/metalplates006_albedo.jpg")
+		_frame_mat.uv1_scale = Vector3(1.0, 1.0, 1.0)
+	if ResourceLoader.exists("res://assets/textures/metalplates006_normal.jpg"):
+		_frame_mat.normal_enabled = true
+		_frame_mat.normal_texture = load("res://assets/textures/metalplates006_normal.jpg")
+	_frame_mat.normal_scale = 1.0
+	_frame_mesh = MeshInstance3D.new()
+	_frame_mesh.name = "ExitFrameMesh"
+	_frame_mesh.mesh = PropModelBuilder.build_exit_ring()
+	_frame_mesh.material_override = _frame_mat
+	_frame_root.add_child(_frame_mesh)
+
+	# 2) 출구 아치 발광 트림 (상태 색)
 	_glow_mat = StandardMaterial3D.new()
 	_glow_mat.albedo_color = Color("#38e0a0")
 	_glow_mat.emission_enabled = true
 	_glow_mat.emission = Color("#38e0a0")
-	_glow_mat.emission_energy_multiplier = 2.2
-	frame.material_override = _glow_mat
-	add_child(frame)
+	_glow_mat.emission_energy_multiplier = 2.4
+	_glow_mat.roughness = 0.25
+	_trim_mesh = MeshInstance3D.new()
+	_trim_mesh.name = "ExitTrimMesh"
+	_trim_mesh.mesh = PropModelBuilder.build_exit_trim()
+	_trim_mesh.material_override = _glow_mat
+	_trim_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_frame_root.add_child(_trim_mesh)
 
+	# 3) 출구 내부 에너지 막 (소용돌이 셰이더)
+	_membrane_mat = ShaderMaterial.new()
+	var msh := Shader.new()
+	msh.code = PropModelBuilder.EXIT_MEMBRANE_SHADER
+	_membrane_mat.shader = msh
+	_membrane_mat.set_shader_parameter("glow_color", Color("#38e0a0"))
+	_membrane_mat.set_shader_parameter("energy", 1.0)
+	var membrane := MeshInstance3D.new()
+	membrane.name = "ExitMembraneMesh"
+	var mq := QuadMesh.new()
+	mq.size = Vector2(2.16, 2.16)
+	membrane.mesh = mq
+	membrane.material_override = _membrane_mat
+	membrane.position = Vector3(0.0, 0.0, -0.02)
+	membrane.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_frame_root.add_child(membrane)
+
+	# 4) 출구 바닥 플랫폼 (베벨 받침 + 발광 링)
 	var pad := MeshInstance3D.new()
 	pad.name = "ExitPadMesh"
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 1.18
-	cyl.bottom_radius = 1.28
-	cyl.height = 0.12
-	pad.mesh = cyl
-	pad.position = Vector3(0.0, 0.06, 0.0)
+	pad.mesh = PropModelBuilder.build_exit_pad(1.28)
 	var pad_mat := StandardMaterial3D.new()
-	pad_mat.albedo_color = Color(0.10, 0.24, 0.22)
+	pad_mat.albedo_color = Color(0.10, 0.16, 0.16)
+	pad_mat.metallic = 0.7
+	pad_mat.roughness = 0.45
 	pad_mat.emission_enabled = true
 	pad_mat.emission = Color("#38e0a0")
-	pad_mat.emission_energy_multiplier = 0.7
+	pad_mat.emission_energy_multiplier = 0.35
 	pad.material_override = pad_mat
 	add_child(pad)
+
+	_pad_trim_mesh = MeshInstance3D.new()
+	_pad_trim_mesh.name = "ExitPadTrimMesh"
+	_pad_trim_mesh.mesh = PropModelBuilder.build_exit_pad_trim(1.28)
+	_pad_trim_mesh.material_override = _glow_mat
+	_pad_trim_mesh.position = Vector3(0.0, 0.135, 0.0)
+	_pad_trim_mesh.rotation.x = -PI * 0.5
+	_pad_trim_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_pad_trim_mesh)
+
+	# 5) 상태 광원
+	var light := OmniLight3D.new()
+	light.name = "ExitGlowLight"
+	light.position = Vector3(0.0, 1.5, 0.6)
+	light.omni_range = 5.5
+	light.light_energy = 1.2
+	light.light_color = Color("#38e0a0")
+	light.shadow_enabled = false
+	add_child(light)
+	_glow_light = light
 
 	_area = Area3D.new()
 	_area.name = "ExitArea"
@@ -88,10 +152,13 @@ func _build_exit() -> void:
 	_label_3d.pixel_size = 0.008
 	_label_3d.font_size = 40
 	_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label_3d.position = Vector3(0.0, 2.95, 0.0)
+	_label_3d.position = Vector3(0.0, 3.02, 0.0)
 	_label_3d.outline_modulate = Color(0.02, 0.03, 0.06, 0.95)
 	_label_3d.outline_size = 10
 	add_child(_label_3d)
+
+
+var _glow_light: OmniLight3D
 
 
 func set_locked(is_locked: bool) -> void:
@@ -100,10 +167,16 @@ func set_locked(is_locked: bool) -> void:
 
 
 func _refresh_visuals() -> void:
+	var c := Color("#ff6b7a") if locked else (Color("#ffd166") if is_ending_core else Color("#38e0a0"))
 	if _glow_mat != null:
-		var c := Color("#ff6b7a") if locked else (Color("#ffd166") if is_ending_core else Color("#38e0a0"))
 		_glow_mat.albedo_color = c
 		_glow_mat.emission = c
+	if _membrane_mat != null:
+		_membrane_mat.set_shader_parameter("glow_color", c)
+		_membrane_mat.set_shader_parameter("energy", 0.30 if locked else (1.15 if is_ending_core else 0.95))
+	if _glow_light != null:
+		_glow_light.light_color = c
+		_glow_light.light_energy = 0.55 if locked else (1.5 if is_ending_core else 1.15)
 	if _label_3d != null:
 		if locked:
 			_label_3d.text = "출구 잠김"
@@ -124,6 +197,19 @@ func _refresh_visuals() -> void:
 		else:
 			_label_3d.text = "출구"
 			_label_3d.modulate = Color("#38e0a0")
+
+
+func _process(delta: float) -> void:
+	_pulse_t += delta
+	if _glow_mat != null:
+		var base_e := 2.2 if not locked else 1.4
+		if is_ending_core:
+			base_e = 2.8
+		_glow_mat.emission_energy_multiplier = base_e + 0.5 * sin(_pulse_t * 3.4)
+	if _frame_root != null:
+		# 링이 아주 천천히 미세하게 호흡
+		var s := 1.0 + 0.012 * sin(_pulse_t * 2.2)
+		_frame_root.scale = Vector3(s, s, 1.0)
 
 
 func check_player_entry(player_scale: float) -> bool:

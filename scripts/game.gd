@@ -33,6 +33,7 @@ const EditorUiScript = preload("res://scripts/ui/editor_ui.gd")
 const CrashDialogScript = preload("res://scripts/ui/crash_dialog.gd")
 const DebugOverlayScript = preload("res://scripts/ui/debug_overlay.gd")
 const DevPanelScript = preload("res://scripts/ui/dev_panel.gd")
+const SkillFxScript = preload("res://scripts/fx/skill_fx.gd")
 
 enum GameState { MENU, PLAYING, PAUSED, CLEARED, ENDING, EDITOR }
 
@@ -70,6 +71,10 @@ var editor_ui: EditorUI
 var crash_dialog: CrashDialog
 var debug_overlay: DebugOverlay
 var dev_panel: DevPanel
+var skill_fx: SkillFx
+var _was_holding: bool = false
+var _last_held_pos: Vector3 = Vector3.ZERO
+var _last_held_radius: float = 0.4
 
 # E 포탈 설치 스킬 상태 (0.3초 연출 → 준비 → 드래그 배율 → 확정/취소)
 var portal_skill_active: bool = false
@@ -210,6 +215,10 @@ func _build_world_nodes() -> void:
 	player.item_recovered_to_inventory.connect(_on_item_recovered)
 	player.fell_out_of_world.connect(_on_player_fell)
 	add_child(player)
+
+	# v1.3.0: 월드 스킬 이펙트(염력 필드·테더·회수 빔·버스트)
+	skill_fx = SkillFxScript.new()
+	add_child(skill_fx)
 
 	editor = CreativeEditorScript.new()
 	editor.attach_chamber(chamber)
@@ -668,6 +677,9 @@ func _apply_settings_to_scene() -> void:
 		bool(prof["low_fps_auto_fallback"])
 	)
 	portal_mgr.sync_camera_settings(settings.fov, settings.gamma)
+	portal_mgr.set_visual_quality(str(settings.quality))
+	if skill_fx != null:
+		skill_fx.set_visual_quality(str(settings.quality))
 
 	player.mouse_sensitivity = settings.mouse_sensitivity
 	player.touch_sensitivity = settings.touch_sensitivity
@@ -723,8 +735,12 @@ func _load_stage_data(data: Dictionary, show_dialogue := true) -> void:
 	var newly := skill_tree.sync_for_stage(current_stage_id if not is_custom else 12, is_custom)
 	hud.refresh_skill_tree(skill_tree)
 	if show_dialogue and not newly.is_empty():
-		var sk_info := SkillTreeScript.get_node_info(newly[0])
-		hud.show_toast("✨ 새 스킬 해금: %s (%s)" % [str(sk_info.get("name", "")), str(sk_info.get("key", ""))], 3.0)
+		# v1.3.0: 스킬 해금 배너(아이콘 + 이름 + 단축키) + 레일 하이라이트
+		hud.show_skill_unlock(newly[0])
+		hud.highlight_skill(newly[0], 2.2)
+		if newly.size() > 1:
+			var sk_info := SkillTreeScript.get_node_info(newly[1])
+			hud.show_toast("✨ 새 스킬 해금: %s (%s)" % [str(sk_info.get("name", "")), str(sk_info.get("key", ""))], 3.0)
 
 	# 퀵슬롯 경량 색깔 아이템 지급
 	var custom_inv: Array = current_stage_data.get("inventory", []) if current_stage_data.get("inventory", []) is Array else []
@@ -908,6 +924,10 @@ func _set_state(new_state: int) -> void:
 			editor.camera.current = true
 	else:
 		player.virtual_move = Vector2.ZERO
+		if skill_fx != null:
+			skill_fx.update_aim_field(false, Vector3.ZERO, 0.3, true)
+			skill_fx.update_held(false, Vector3.ZERO, Vector3.ZERO, 0.3)
+		_was_holding = false
 	_sync_cursor_and_controls()
 	emit_signal("state_changed", state)
 
@@ -922,6 +942,8 @@ func begin_portal_skill(color := -1) -> bool:
 	portal_skill_active = true
 	portal_skill_charge = 0.0
 	sfx.play("ui")
+	if hud != null:
+		hud.highlight_skill("portal_place", 0.5)
 	_update_portal_skill_preview()
 	return true
 
@@ -931,6 +953,9 @@ func adjust_portal_skill_scale(delta_scale: float) -> float:
 	portal_mgr.set_selected_scale(ns)
 	touch_ui.set_portal_scale_label(ns)
 	_refresh_hud_portals()
+	if hud != null:
+		hud.pulse_scale_change(ns)
+		hud.highlight_skill("scale_shift", 0.45)
 	_update_portal_skill_preview()
 	return ns
 
@@ -961,6 +986,8 @@ func _update_portal_skill_preview() -> void:
 		pref_up = Vector3.FORWARD
 	var eval := portal_mgr.evaluate_unified_hit(hit, pref_up.normalized())
 	portal_mgr.update_ghost_preview(true, eval, portal_mgr.resolve_unified_slot(), portal_mgr.selected_scale)
+	var charge_k := clampf(portal_skill_charge / 0.3, 0.0, 1.0)
+	portal_mgr.set_ghost_charge(charge_k)
 	var valid_now := bool(eval.get("valid", false))
 	var prefix := "밀려 붙음" if valid_now and bool(eval.get("nudged", false)) else ""
 	hud.update_placement_hud(
@@ -969,7 +996,7 @@ func _update_portal_skill_preview() -> void:
 		portal_mgr.selected_scale,
 		valid_now,
 		prefix if valid_now else str(eval.get("reason", "")),
-		clampf(portal_skill_charge / 0.3, 0.0, 1.0)
+		charge_k
 	)
 
 
@@ -977,7 +1004,16 @@ func _update_portal_skill_preview() -> void:
 
 func trigger_portal_recall(preferred_color := -1) -> Dictionary:
 	var res: Dictionary
+	var beam_to: Vector3 = Vector3.ZERO
+	var beam_from: Vector3 = Vector3.ZERO
+	var has_beam := false
+	if player != null and player.camera != null:
+		beam_from = player.camera.global_position - player.camera.global_transform.basis.z * 0.35 - player.camera.global_transform.basis.y * 0.12
 	if preferred_color >= 0:
+		var target_p: PortalNode = portal_mgr.blue_portal if preferred_color == PortalNodeRef.PortalColor.BLUE else portal_mgr.orange_portal
+		if target_p != null and target_p.is_placed:
+			beam_to = target_p.global_position
+			has_beam = true
 		res = portal_mgr.withdraw_portal(preferred_color)
 	else:
 		var origin := player.camera.global_position
@@ -988,16 +1024,34 @@ func trigger_portal_recall(preferred_color := -1) -> Dictionary:
 		var exclude: Array[RID] = [player.get_rid()]
 		if player.held_cube != null and is_instance_valid(player.held_cube) and player.held_cube is CollisionObject3D:
 			exclude.append((player.held_cube as CollisionObject3D).get_rid())
-		res = portal_mgr.withdraw_aimed_portal(origin, dir, PortalMathRef.MAX_PORTAL_RANGE, space, exclude)
+		var aim := portal_mgr.find_aimed_portal(origin, dir, PortalMathRef.MAX_PORTAL_RANGE, space, exclude)
+		if bool(aim.get("ok", false)):
+			var ap: PortalNode = aim.get("portal", null)
+			if ap != null and is_instance_valid(ap):
+				beam_to = ap.global_position
+				has_beam = true
+			res = portal_mgr.withdraw_portal(int(aim["color"]))
+		else:
+			res = {"ok": false, "reason": PortalManagerScript.NO_AIM_REASON, "ejected": 0, "aimed": false, "color": -1}
 	if bool(res["ok"]):
 		sfx.play("erase")
 		var msg := "포탈 회수 완료"
 		if int(res["ejected"]) > 0:
 			msg += " (통과 물체 %d개 안전 배출)" % int(res["ejected"])
 		hud.show_toast(msg, 2.0)
+		# v1.3.0: 회수 스킬 이펙트 — 카메라→포탈 회수 빔 + 수렴 링 + HUD 피드백
+		if has_beam and skill_fx != null:
+			skill_fx.play_recall_beam(beam_from, beam_to)
+		if hud != null:
+			hud.play_recall_fx()
+			hud.highlight_skill("portal_recall", 0.75)
+			hud.pulse_grab(UiThemeRef.CYAN)
 	else:
 		sfx.play("ui")
 		hud.show_toast(str(res.get("reason", PortalManagerScript.NO_AIM_REASON)), 1.8)
+		if hud != null:
+			hud.play_denied_fx()
+			hud.highlight_skill("portal_recall", 0.4)
 	_refresh_hud_portals()
 	return res
 
@@ -1010,6 +1064,9 @@ func handle_f_grab_or_deploy() -> bool:
 		var rec := player.try_recover_aimed_or_held()
 		return bool(rec["ok"])
 	if player.toggle_grab():
+		if hud != null:
+			hud.highlight_skill("object_manip", 0.6)
+			hud.pulse_grab(UiThemeRef.MINT)
 		return true
 	# 빈 공간에서 F 누르면 선택 퀵슬롯 경량 아이템 꺼내기
 	if player.held_cube == null:
@@ -1032,6 +1089,11 @@ func select_and_use_quickslot(idx: int, deploy_if_filled := false) -> bool:
 	var prop := chamber.spawn_dynamic_prop(cfg)
 	hud.refresh_quickslots(inventory.slots, inventory.selected_slot)
 	hud.show_toast("%s 꺼냄 (%.2fkg · 원래 크기 %.2fx)" % [prop.display_name, prop.mass, prop.original_scale], 2.0)
+	if hud != null:
+		hud.highlight_skill("object_manip", 0.6)
+		hud.pulse_grab(Color(str(item.get("color", "#38e0a0"))))
+	if skill_fx != null:
+		skill_fx.play_burst(spawn_p, 0.25, Color(str(item.get("color", "#38e0a0"))), 0.75)
 	return true
 
 
@@ -1039,6 +1101,8 @@ func _on_item_recovered(item_meta: Dictionary) -> void:
 	if inventory.add_item(item_meta):
 		hud.refresh_quickslots(inventory.slots, inventory.selected_slot)
 		hud.show_toast("인벤토리 회수 완료: " + str(item_meta.get("name", "아이템")), 2.0)
+		if hud != null:
+			hud.highlight_skill("object_manip", 0.6)
 
 
 # ── Tab 기물 정보 & X 스킬 트리 ─────────────────────────────────────────
@@ -1121,6 +1185,9 @@ func cycle_portal_scale(step: int) -> float:
 	touch_ui.set_portal_scale_label(ns)
 	sfx.play("ui")
 	hud.show_toast("포탈 발사 크기: %.2fx" % ns, 1.4)
+	if hud != null:
+		hud.pulse_scale_change(ns)
+		hud.highlight_skill("scale_shift", 0.45)
 	_refresh_hud_portals()
 	return ns
 
@@ -1475,6 +1542,7 @@ func _process(delta: float) -> void:
 		if inspect_active:
 			hud.show_inspect_info(true, _get_aimed_inspect_info(), player.get_current_height(), player.entity_scale)
 		_update_crosshair_feedback()
+		_update_skill_fx(delta)
 	elif state == GameState.EDITOR:
 		var gp := editor.get_ghost_position()
 		var p_label := str(editor.current_palette_entry().get("label", ""))
@@ -1491,17 +1559,27 @@ func _process(delta: float) -> void:
 
 func _update_crosshair_feedback() -> void:
 	if player.held_cube != null:
+		if skill_fx != null:
+			skill_fx.update_aim_field(false, Vector3.ZERO, 0.3, true)
 		hud.set_aim_feedback("grabbable", "F: 놓기 · 좌클릭: 던지기")
 		return
 	var cube_hit := player.cast_aim_ray(player.grab_range, 4)
 	if not cube_hit.is_empty():
 		var col: Object = cube_hit.get("collider", null)
 		if col != null and col.has_method("set_held"):
+			var can_g: bool = not (col.has_method("can_grab") and not bool(col.can_grab()))
+			if skill_fx != null and col is Node3D:
+				var cn: Node3D = col
+				var cs: float = float(cn.get("cube_scale")) if cn.get("cube_scale") != null else 1.0
+				var rad: float = PortalMathRef.BASE_CUBE_SIZE * cs * 0.78
+				skill_fx.update_aim_field(true, cn.global_position, rad, can_g)
 			if col.has_method("can_grab") and not bool(col.can_grab()):
 				hud.set_aim_feedback("invalid", "대형 중량 기물 — 좌클릭/E로 바로 아래에 포탈 설치")
 			else:
 				hud.set_aim_feedback("grabbable", "F: 집기 · 좌클릭/E: 아래에 포탈")
 			return
+	if skill_fx != null:
+		skill_fx.update_aim_field(false, Vector3.ZERO, 0.3, true)
 
 	_last_aim_hit = player.cast_portal_aim_hit()
 	if _last_aim_hit.is_empty():
@@ -1557,7 +1635,17 @@ func _on_entity_teleported(body: Node3D, _from_p: PortalNode, _to_p: PortalNode,
 	stage_portal_uses += 1
 	sfx.play("portal")
 	if body == player and hud != null:
+		var mastery := skill_tree != null and skill_tree.is_unlocked("momentum_mastery")
+		if mastery:
+			var speed_ratio := clampf(player.velocity.length() / 9.0, 0.0, 1.2)
+			var roll_sign := 1.0 if float(res.get("ratio", 1.0)) >= 1.0 else -1.0
+			player.apply_phase_kick(0.45 + 0.55 * speed_ratio, roll_sign)
+			hud.highlight_skill("momentum_mastery", 0.9)
+		hud.play_transit_fx(float(res["ratio"]), mastery)
+		hud.highlight_skill("portal_transit", 0.6)
 		hud.show_toast("배율 변환 ×%.2f → 몸집 %.2fx (무게 불변)" % [float(res["ratio"]), float(res["scale"])], 2.0)
+	if skill_fx != null and body == player:
+		skill_fx.play_burst(player.global_position + Vector3(0, player.get_current_height() * 0.5, 0), 0.35, UiThemeRef.CYAN, 0.7)
 
 
 func _on_entity_blocked(body: Node3D, entity_scale: float, portal_scale: float) -> void:
@@ -1574,6 +1662,31 @@ func _on_player_scale_changed(new_scale: float, phys: Dictionary) -> void:
 func _on_grab_changed(cube: Node3D) -> void:
 	sfx.play("ui")
 	touch_ui.set_holding_state(cube != null)
+	if cube != null and hud != null:
+		hud.highlight_skill("object_manip", 0.5)
+
+
+## v1.3.0: 염력 스킬의 월드 이펙트 갱신 — 집은 물체 링·테더, 내려놓음/투척 버스트.
+func _update_skill_fx(_delta: float) -> void:
+	if skill_fx == null:
+		return
+	var held: Node3D = player.held_cube if player != null else null
+	var holding := held != null and is_instance_valid(held)
+	if holding:
+		var rad := 0.45
+		if held.get("cube_scale") != null:
+			rad = PortalMathRef.BASE_CUBE_SIZE * float(held.get("cube_scale")) * 0.78
+		_last_held_pos = held.global_position
+		_last_held_radius = rad
+		if player.hold_point != null:
+			skill_fx.update_held(true, held.global_position, player.hold_point.global_position, rad)
+	else:
+		skill_fx.update_held(false, Vector3.ZERO, Vector3.ZERO, 0.3)
+		if _was_holding:
+			skill_fx.play_burst(_last_held_pos, _last_held_radius, UiThemeRef.MINT, 1.0)
+			if hud != null:
+				hud.pulse_grab(UiThemeRef.MINT)
+	_was_holding = holding
 
 
 func _on_plate_toggled(_plate_id: String, active: bool) -> void:

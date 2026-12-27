@@ -35,7 +35,42 @@ var _last_placed_color: int = PortalNodeRef.PortalColor.BLUE
 
 var _ghost_mesh: MeshInstance3D
 var _ghost_mat: StandardMaterial3D
+var _ghost_shader_mat: ShaderMaterial
 var last_ghost_nudged: bool = false
+
+## v1.3.0: 고스트 프리뷰 홀로그램 셰이더 — 프레임 테두리·모서리 브래킷·스캔라인·충전 게이지가 보인다.
+const GHOST_SHADER_CODE := """shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
+
+uniform vec4 tint : source_color = vec4(0.243, 0.784, 1.0, 1.0);
+uniform float alpha = 0.6;
+uniform float charge : hint_range(0.0, 1.0) = 1.0;
+uniform float nudged : hint_range(0.0, 1.0) = 0.0;
+
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float superr = pow(pow(abs(p.x), 4.0) + pow(abs(p.y), 4.0), 0.25);
+	if (superr > 1.0) {
+		discard;
+	}
+	float frame = smoothstep(0.070, 0.0, abs(superr - 0.93));
+	float inner = smoothstep(0.035, 0.0, abs(superr - 0.82));
+	vec2 ap = abs(p);
+	float corner = step(0.58, ap.x) * step(0.58, ap.y) * smoothstep(0.98, 0.90, superr);
+	float scan = 0.5 + 0.5 * sin((p.y + TIME * 0.55) * 36.0);
+	float grid = 0.5 + 0.5 * sin(p.x * 14.0) * sin(p.y * 18.0);
+	float height01 = p.y * 0.5 + 0.5;
+	float fill = step(height01, charge) * 0.18 * charge;
+	float wave = smoothstep(0.055, 0.0, abs(height01 - charge)) * (1.0 - charge) * 1.4;
+	float body = (0.10 + 0.07 * grid * scan + fill) * (1.0 - smoothstep(0.88, 1.0, superr));
+	float a = (frame * 1.0 + inner * 0.35 + corner * 2.2 + body + wave) * (0.62 + 0.38 * nudged);
+	if (charge < 0.995) {
+		a *= 0.55 + 0.45 * step(superr, charge * 1.15 + 0.05);
+	}
+	ALBEDO = mix(tint.rgb, vec3(1.0), 0.22 + 0.38 * frame + 0.5 * wave) * (1.0 + 0.7 * frame + 0.5 * corner + 0.6 * wave);
+	ALPHA = clamp(a, 0.0, 1.0) * alpha;
+}
+"""
 
 
 func _ready() -> void:
@@ -64,9 +99,26 @@ func _build_ghost_preview() -> void:
 	_ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_ghost_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_ghost_mat.albedo_color = Color(0.24, 0.78, 1.0, 0.45)
-	_ghost_mesh.material_override = _ghost_mat
+	# v1.3.0: 실제 표면에는 홀로그램 셰이더를 쓰고, _ghost_mat은 색 상태(테스트·호환)로 유지한다.
+	_ghost_shader_mat = ShaderMaterial.new()
+	var gsh := Shader.new()
+	gsh.code = GHOST_SHADER_CODE
+	_ghost_shader_mat.shader = gsh
+	_ghost_shader_mat.set_shader_parameter("tint", UNIFIED_PORTAL_COLOR)
+	_ghost_shader_mat.set_shader_parameter("alpha", 0.55)
+	_ghost_shader_mat.set_shader_parameter("charge", 1.0)
+	_ghost_shader_mat.set_shader_parameter("nudged", 0.0)
+	_ghost_mesh.material_override = _ghost_shader_mat
+	_ghost_mesh.layers = 2
+	_ghost_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_ghost_mesh.visible = false
 	add_child(_ghost_mesh)
+
+
+## v1.3.0: E 설치 스킬 0.3초 준비 게이지(0..1)를 고스트 프리뷰에 반영.
+func set_ghost_charge(progress: float) -> void:
+	if _ghost_shader_mat != null:
+		_ghost_shader_mat.set_shader_parameter("charge", clampf(progress, 0.0, 1.0))
 
 
 func update_ghost_preview(show_ghost: bool, eval_result: Dictionary, color: int, p_scale: float) -> void:
@@ -91,6 +143,11 @@ func update_ghost_preview(show_ghost: bool, eval_result: Dictionary, color: int,
 		_ghost_mat.albedo_color = Color(col.r, col.g, col.b, 0.62 if last_ghost_nudged else 0.48)
 	else:
 		_ghost_mat.albedo_color = Color(1.0, 0.35, 0.40, 0.48)
+	if _ghost_shader_mat != null:
+		var gc := _ghost_mat.albedo_color
+		_ghost_shader_mat.set_shader_parameter("tint", Color(gc.r, gc.g, gc.b, 1.0))
+		_ghost_shader_mat.set_shader_parameter("alpha", clampf(gc.a * 1.15, 0.0, 1.0))
+		_ghost_shader_mat.set_shader_parameter("nudged", 1.0 if last_ghost_nudged else 0.0)
 	_ghost_mesh.visible = true
 
 
@@ -141,13 +198,33 @@ func active_render_mode() -> String:
 
 
 func cycle_selected_scale(step: int) -> float:
+	var prev := selected_scale
 	selected_scale = PortalMathRef.next_portal_scale(selected_scale, step)
+	if not is_equal_approx(prev, selected_scale):
+		pulse_scale_wave()
 	return selected_scale
 
 
 func set_selected_scale(val: float) -> float:
+	var prev := selected_scale
 	selected_scale = clampf(val, PortalMathRef.PLACE_MIN_PORTAL_SCALE, PortalMathRef.MAX_PORTAL_SCALE)
+	if not is_equal_approx(prev, selected_scale):
+		pulse_scale_wave()
 	return selected_scale
+
+
+## v1.3.0: 배율 변조 스킬 — 설치된 포탈 가장자리 링에 물결 파동을 보낸다.
+func pulse_scale_wave(strength := 1.0) -> void:
+	for p in [blue_portal, orange_portal]:
+		if p != null and is_instance_valid(p) and p.is_placed:
+			p.play_scale_wave(strength)
+
+
+## v1.3.0: 품질 프리셋(low/medium/high)을 두 포탈의 파티클·셰이더에 반영.
+func set_visual_quality(quality: String) -> void:
+	for p in [blue_portal, orange_portal]:
+		if p != null and is_instance_valid(p):
+			p.set_visual_quality(quality)
 
 
 func clear_all() -> void:

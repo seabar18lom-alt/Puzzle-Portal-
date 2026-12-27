@@ -41,20 +41,156 @@ const PORTAL_BG_COLOR := Color(0.03, 0.05, 0.09)
 ## v1.2.1: 포탈 표면 셰이더 — 메시 UV(포탈 사각형에 화면 전체를 늘려 붙이던 방식) 대신
 ## 메인 화면의 SCREEN_UV로 SubViewport 텍스처를 샘플링해, 어떤 각도로 보더라도
 ## 가상 카메라 시점과 정확히 맞물리는 '창문'처럼 보이게 한다.
+## v1.3.0 비주얼 패스: 소용돌이/스월 왜곡·심도 있는 볼텍스·RIM 발광·에너지 노이즈·
+##   시선 각도(프레넬) 반사·열림 웨이브·통과 파동 링·배율 변조 파동을 모두 담은 셰이더로 확장.
 const PORTAL_SURFACE_SHADER_CODE := """shader_type spatial;
 render_mode unshaded, cull_disabled, shadows_disabled;
 
 uniform sampler2D portal_tex : source_color, filter_linear, repeat_disable;
 uniform float tex_weight : hint_range(0.0, 1.0) = 0.0;
-uniform float pulse : hint_range(0.0, 1.0) = 0.5;
+uniform float pulse : hint_range(0.0, 1.0) = 0.65;
 uniform vec4 accent_color : source_color = vec4(0.243, 0.784, 1.0, 1.0);
+uniform float open_progress : hint_range(0.0, 1.0) = 1.0;
+uniform float linked : hint_range(0.0, 1.0) = 0.0;
+uniform float swirl_strength : hint_range(0.0, 1.5) = 0.75;
+uniform float transit_flash : hint_range(0.0, 1.0) = 0.0;
+uniform float scale_wave : hint_range(0.0, 1.0) = 0.0;
+uniform float energy_amount : hint_range(0.0, 2.0) = 1.0;
+
+float px_hash(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+float px_noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	float a = px_hash(i);
+	float b = px_hash(i + vec2(1.0, 0.0));
+	float c = px_hash(i + vec2(0.0, 1.0));
+	float d = px_hash(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float px_fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += a * px_noise(p);
+		p = p * 2.03 + vec2(17.3, 9.1);
+		a *= 0.5;
+	}
+	return v;
+}
 
 void fragment() {
-	vec3 glow = accent_color.rgb * (0.55 + 0.25 * pulse);
-	vec3 view_col = texture(portal_tex, SCREEN_UV).rgb;
-	ALBEDO = mix(glow, view_col, clamp(tex_weight, 0.0, 1.0));
+	vec2 p = UV * 2.0 - 1.0;
+	float r = length(p);
+	float ang = atan(p.y, p.x);
+	// 초타원(둥근 사각) 가장자리 계수: 0 중심 ~ 1 개구부 경계
+	float superr = pow(pow(abs(p.x), 4.0) + pow(abs(p.y), 4.0), 0.25);
+	float rim = smoothstep(0.62, 1.0, superr);
+	float t = TIME;
+
+	// 1) 개구부 열림 마스크 — 안쪽에서 바깥으로 원형 웨이브로 펼쳐진다.
+	float reveal_edge = open_progress * 1.18;
+	if (superr > reveal_edge) {
+		discard;
+	}
+
+	// 2) 포탈 너머 실사 화면 (SubViewport) — 중심은 그대로, 가장자리만 잔물결 굴절 + 스월
+	vec2 suv = SCREEN_UV;
+	float ripple = sin(r * 16.0 - t * 3.4 + ang * 2.0) * 0.5 + 0.5;
+	suv += p * 0.010 * ripple * rim * (1.0 - 0.75 * tex_weight);
+	float swirl_a = swirl_strength * rim * 0.030 * sin(t * 1.7 + superr * 5.0);
+	suv += vec2(-p.y, p.x) * swirl_a;
+	vec3 view_col = texture(portal_tex, suv).rgb * 0.90;
+
+	// 3) 프로시저럴 볼텍스 — 안쪽으로 빙글 도는 심도 있는 소용돌이 에너지
+	float spin = t * (1.4 + swirl_strength * 0.8) * (0.35 + 0.65 * linked);
+	float sa = spin * (0.5 + 0.55 / (0.6 + r));
+	float cs = cos(sa);
+	float sn = sin(sa);
+	vec2 rq = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+	float arms = 0.5 + 0.5 * sin(atan(rq.y, rq.x) * 3.0 + r * 11.0 - t * 2.6);
+	float bands = 0.5 + 0.5 * sin(r * 22.0 - t * 5.0 + sin(ang * 3.0 + t) * 1.5);
+	float n = px_fbm(rq * 3.2 + vec2(0.0, t * 0.6));
+	float n2 = px_fbm(rq * 7.5 - vec2(t * 0.35, t * 0.2));
+	float core = smoothstep(0.0, 0.72, r);
+	float spiral = pow(arms, 2.4) * 0.65 + bands * 0.22 * core + n * 0.45 + n2 * 0.22;
+	vec3 deep = accent_color.rgb * 0.07 + vec3(0.008, 0.016, 0.045);
+	vec3 hot = mix(accent_color.rgb, vec3(0.85, 0.97, 1.0), 0.55);
+	vec3 vortex = mix(deep, hot, clamp(spiral * core * 1.55, 0.0, 1.0));
+	vortex += accent_color.rgb * 0.9 * exp(-r * 3.2) * (0.35 + 0.30 * pulse);
+	float ringw = sin(r * 14.0 - t * 4.2 + n * 4.0);
+	vortex += accent_color.rgb * smoothstep(0.86, 1.0, ringw) * 0.35 * core;
+	vortex *= (0.30 + 0.70 * linked) * energy_amount;
+
+	// 4) 결합 — tex_weight 0 = 볼텍스, 1 = 포탈 화면. 실사 위에도 얇은 에너지 흐름을 약하게 얹는다.
+	float tw = clamp(tex_weight, 0.0, 1.0);
+	vec3 col = mix(vortex, view_col, tw);
+	col += accent_color.rgb * (n2 * 0.20 + spiral * 0.08) * tw * pow(rim, 2.0) * energy_amount * (0.5 + 0.5 * linked);
+
+	// 5) 가장자리 RIM 발광 + 시선 각도에 따른 프레넬 반사
+	//    (실사 포탈 화면을 볼 때는 밝은 방 안이 하얗게 타지 않도록 1/3 수준으로 억제)
+	float pulse_f = 0.62 + 0.38 * sin(t * 3.6 + superr * 4.0);
+	float view_dim = 1.0 - 0.68 * tw;
+	float rim_hard = smoothstep(0.80, 1.0, superr);
+	col += accent_color.rgb * pow(rim_hard, 1.8) * (0.95 + 0.40 * pulse + 0.20 * pulse_f) * view_dim * energy_amount;
+	col += mix(accent_color.rgb, vec3(1.0), 0.55) * smoothstep(0.955, 1.0, superr) * 0.42 * view_dim * energy_amount;
+	float fres = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 2.6);
+	col += accent_color.rgb * fres * (0.75 + 0.25 * pulse_f) * view_dim * energy_amount;
+	col += vec3(0.75, 0.92, 1.0) * fres * 0.18 * view_dim * energy_amount;
+
+	// 6) 열림 경계 에너지 링 (개구부가 펼쳐질 때 경계가 타오른다)
+	float open_ring = smoothstep(0.14, 0.0, reveal_edge - superr) * (1.0 - smoothstep(0.98, 1.0, open_progress));
+	col += mix(accent_color.rgb, vec3(1.0), 0.45) * open_ring * 2.2;
+
+	// 7) 위상 통과(텔레포트) 파동 링
+	if (transit_flash > 0.005) {
+		float tr = (1.0 - transit_flash) * 1.35;
+		float wr = 0.10 + 0.05 * transit_flash;
+		float ring = smoothstep(wr, 0.0, abs(superr - tr));
+		col += mix(accent_color.rgb, vec3(1.0), 0.7) * ring * transit_flash * 2.4;
+		col += accent_color.rgb * transit_flash * transit_flash * 0.35;
+	}
+	// 8) 배율 변조 파동 (가장자리 링 호흡)
+	if (scale_wave > 0.005) {
+		float sw = 0.5 + 0.5 * sin(superr * 26.0 - t * 18.0);
+		col += accent_color.rgb * pow(rim, 1.5) * sw * scale_wave * 1.5;
+	}
+
+	ALBEDO = col;
 }
 """
+
+## v1.3.0: 링 스위프(열기/닫기 파동) 발광 리본 셰이더 — 둘레를 따라 빛의 꼬리가 돈다.
+const RING_SWEEP_SHADER_CODE := """shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never;
+
+uniform vec4 color : source_color = vec4(0.243, 0.784, 1.0, 1.0);
+uniform float progress = 0.0;
+uniform float alpha = 0.0;
+
+void fragment() {
+	float d = abs(UV.y - 0.5) * 2.0;
+	float band = pow(max(1.0 - d, 0.0), 1.6);
+	float behind = fract(progress - UV.x);
+	float seg = smoothstep(0.02, 0.0, behind) * 0.0 + (1.0 - smoothstep(0.0, 0.42, behind)) * smoothstep(0.0, 0.015, behind);
+	float spark = 0.65 + 0.35 * sin(UV.x * 90.0 + TIME * 25.0);
+	ALBEDO = mix(color.rgb, vec3(1.0), 0.35) * (1.0 + 2.5 * band) * spark;
+	ALPHA = band * seg * alpha;
+}
+"""
+
+## v1.3.0: 포탈 설치/회수 열기·닫기 애니메이션 상수
+const OPEN_ANIM_DURATION := 0.30
+const CLOSE_ANIM_DURATION := 0.20
+const FRAME_INSET_SCALE := 0.64
+const TRANSIT_FLASH_DECAY := 2.6
+const SCALE_WAVE_DECAY := 2.8
 
 signal body_teleported(body: Node3D, from_portal: PortalNode, to_portal: PortalNode, result: Dictionary)
 signal body_blocked_too_large(body: Node3D, entity_scale: float, portal_scale: float)
@@ -85,7 +221,7 @@ var _trigger_area: Area3D
 var _trigger_shape: CollisionShape3D
 var _sub_viewport: SubViewport
 var _portal_cam: Camera3D
-var _surface_mat: StandardMaterial3D
+var _surface_mat: ShaderMaterial
 var _surface_shader_mat: ShaderMaterial
 var _frame_mat: StandardMaterial3D
 var _pulse_time: float = 0.0
@@ -103,6 +239,33 @@ var last_teleport_body_id: int = 0
 ## v1.2.2: 헤드리스 테스트에서도 SubViewport 포탈 카메라 환경을 검증할 수 있게 하는 테스트 전용 허용 플래그.
 var allow_headless_subviewport: bool = false
 
+## v1.3.0 비주얼 패스 상태
+var open_anim: float = 0.0                 # 0 = 닫힘, 1 = 완전히 열림 (설치/회수 연출)
+var anim_state: String = "hidden"          # hidden | opening | open | closing
+var transit_flash: float = 0.0             # 위상 통과 파동 0..1
+var scale_wave: float = 0.0                # 배율 변조 가장자리 파동 0..1
+var fx_quality: String = "high"            # low | medium | high (파티클·셰이더 품질)
+var last_burst_count: int = 0
+var _closing_timer: float = 0.0
+var _closing_from: float = 1.0
+var _open_seconds: float = 0.0
+var _sweep_active: bool = false
+var _sweep_time: float = 0.0
+var _sweep_dir: float = 1.0
+
+var _frame_root: Node3D
+var _armor_mesh: MeshInstance3D
+var _armor_devices: MeshInstance3D
+var _frame_emissive_mesh: MeshInstance3D
+var _ring_sweep_mesh: MeshInstance3D
+var _ring_sweep_mat: ShaderMaterial
+var _burst_particles: GPUParticles3D
+var _burst_particle_mat: ParticleProcessMaterial
+var _metal_mat: StandardMaterial3D
+var _dark_mat: StandardMaterial3D
+var _back_mat: StandardMaterial3D
+var _core_mat: StandardMaterial3D
+
 
 func _init(p_color: int = PortalColor.BLUE) -> void:
 	portal_color = p_color
@@ -113,6 +276,7 @@ func _ready() -> void:
 	_build_visuals()
 	_build_trigger()
 	visible = false
+	anim_state = "hidden"
 	_refresh_render_mode()
 
 
@@ -178,59 +342,234 @@ func get_inspect_info() -> Dictionary:
 	}
 
 
+static var _cached_dot_tex: ImageTexture = null
+
+
+static func _dot_texture() -> ImageTexture:
+	if _cached_dot_tex != null:
+		return _cached_dot_tex
+	var sz := 32
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	for y in sz:
+		for x in sz:
+			var dx := (float(x) + 0.5) / sz * 2.0 - 1.0
+			var dy := (float(y) + 0.5) / sz * 2.0 - 1.0
+			var d := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.0 - d, 0.0, 1.0)
+			a = a * a * (3.0 - 2.0 * a)
+			img.set_pixel(x, y, Color(1, 1, 1, a * a))
+	_cached_dot_tex = ImageTexture.create_from_image(img)
+	return _cached_dot_tex
+
+
+static func _ease_out_back(t: float) -> float:
+	var c1 := 1.70158
+	var c3 := c1 + 1.0
+	var u := t - 1.0
+	return 1.0 + c3 * u * u * u + c1 * u * u
+
+
 func _build_visuals() -> void:
-	# v1.2.1: 포탈 자신의 시각 요소(테두리·뒷판·배지·표면)는 레이어 2로 둔다.
+	# v1.2.1: 포탈 자신의 시각 요소(프레임·장치·뒷판·표면)는 레이어 2로 둔다.
 	# 메인/에디터 카메라(cull_mask 1|2)에는 보이고, 포탈 SubViewport 카메라(cull_mask 1)에는
-	# 출구 포탈 자신의 뒷판·테두리가 비치지 않는다(가상 카메라가 벽 뒤에서 출구 포탈을 통해 방을 본다).
+	# 출구 포탈 자신의 테두리·뒷판이 비치지 않는다(가상 카메라가 벽 뒤에서 출구 포탈을 통해 방을 본다).
+	_metal_mat = StandardMaterial3D.new()
+	_metal_mat.albedo_color = Color(0.74, 0.82, 0.96)
+	_metal_mat.metallic = 0.72
+	_metal_mat.roughness = 0.72
+	_metal_mat.metallic_specular = 0.55
+	_metal_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	if ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg"):
+		_metal_mat.albedo_texture = load("res://assets/textures/metalplates006_albedo.jpg")
+		_metal_mat.uv1_scale = Vector3(1.6, 1.6, 1.6)
+	if ResourceLoader.exists("res://assets/textures/metalplates006_normal.jpg"):
+		_metal_mat.normal_enabled = true
+		_metal_mat.normal_texture = load("res://assets/textures/metalplates006_normal.jpg")
+		_metal_mat.normal_scale = 1.15
+	if ResourceLoader.exists("res://assets/textures/metalplates006_roughness.jpg"):
+		_metal_mat.roughness_texture = load("res://assets/textures/metalplates006_roughness.jpg")
+		_metal_mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+
+	_dark_mat = StandardMaterial3D.new()
+	_dark_mat.albedo_color = Color(0.075, 0.095, 0.145)
+	_dark_mat.metallic = 0.78
+	_dark_mat.roughness = 0.36
+	_dark_mat.metallic_specular = 0.6
+
 	_frame_mat = StandardMaterial3D.new()
 	_frame_mat.albedo_color = accent_color()
 	_frame_mat.emission_enabled = true
 	_frame_mat.emission = accent_color()
-	_frame_mat.emission_energy_multiplier = 2.4
+	_frame_mat.emission_energy_multiplier = 2.6
 	_frame_mat.roughness = 0.2
 
-	var frame_root := Node3D.new()
-	frame_root.name = "FrameRoot"
-	add_child(frame_root)
+	_core_mat = StandardMaterial3D.new()
+	_core_mat.albedo_color = accent_color().lightened(0.55)
+	_core_mat.emission_enabled = true
+	_core_mat.emission = accent_color().lightened(0.45)
+	_core_mat.emission_energy_multiplier = 4.2
+	_core_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
+	_frame_root = Node3D.new()
+	_frame_root.name = "FrameRoot"
+	add_child(_frame_root)
+
+	# 베벨 메탈 베이스 링
+	_armor_mesh = MeshInstance3D.new()
+	_armor_mesh.name = "PortalArmorRing"
+	_armor_mesh.layers = 2
+	_armor_mesh.material_override = _metal_mat
+	_frame_root.add_child(_armor_mesh)
+
+	# 어두운 건메탈 장치부 (모서리 하우징·이미터 포드·앵커·클램프·볼트)
+	_armor_devices = MeshInstance3D.new()
+	_armor_devices.name = "PortalArmorDevices"
+	_armor_devices.layers = 2
+	_armor_devices.material_override = _dark_mat
+	_frame_root.add_child(_armor_devices)
+
+	# 발광 트림 (내부 립·회로 스트립·인디케이터) — _frame_mesh (테스트 호환 이름 유지)
 	_frame_mesh = MeshInstance3D.new()
 	_frame_mesh.name = "PortalFrameMesh"
 	_frame_mesh.layers = 2
-	frame_root.add_child(_frame_mesh)
+	_frame_mesh.material_override = _frame_mat
+	_frame_root.add_child(_frame_mesh)
+	_frame_emissive_mesh = _frame_mesh
 
+	# 뒷판 하우징 (레이어 2 — 포탈 카메라에 안 보임)
 	_back_plate_mesh = MeshInstance3D.new()
 	_back_plate_mesh.name = "BackPlateMesh"
 	_back_plate_mesh.layers = 2
-	var back_mat := StandardMaterial3D.new()
-	back_mat.albedo_color = accent_color() * Color(0.18, 0.22, 0.30, 1.0)
-	back_mat.emission_enabled = true
-	back_mat.emission = accent_color()
-	back_mat.emission_energy_multiplier = 0.65
-	back_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_back_plate_mesh.material_override = back_mat
-	add_child(_back_plate_mesh)
+	_back_mat = StandardMaterial3D.new()
+	_back_mat.albedo_color = accent_color() * Color(0.14, 0.18, 0.26, 1.0)
+	_back_mat.emission_enabled = true
+	_back_mat.emission = accent_color()
+	_back_mat.emission_energy_multiplier = 0.55
+	_back_mat.roughness = 0.5
+	_back_mat.metallic = 0.4
+	_back_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_back_plate_mesh.material_override = _back_mat
+	_frame_root.add_child(_back_plate_mesh)
 
-	_surface_mat = StandardMaterial3D.new()
-	_surface_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_surface_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_surface_mat.albedo_color = Color.WHITE
+	# 열기/닫기·통과 파동 링 스위프
+	_ring_sweep_mat = ShaderMaterial.new()
+	var sweep_shader := Shader.new()
+	sweep_shader.code = RING_SWEEP_SHADER_CODE
+	_ring_sweep_mat.shader = sweep_shader
+	_ring_sweep_mat.set_shader_parameter("color", accent_color())
+	_ring_sweep_mat.set_shader_parameter("progress", 0.0)
+	_ring_sweep_mat.set_shader_parameter("alpha", 0.0)
+	_ring_sweep_mesh = MeshInstance3D.new()
+	_ring_sweep_mesh.name = "PortalRingSweep"
+	_ring_sweep_mesh.layers = 2
+	_ring_sweep_mesh.material_override = _ring_sweep_mat
+	_ring_sweep_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_frame_root.add_child(_ring_sweep_mesh)
 
-	_surface_shader_mat = ShaderMaterial.new()
+	# 포탈 표면 — SubViewport와 폴백 모두 같은 셰이더를 쓴다(폴백은 tex_weight 0 → 볼텍스).
 	var surf_shader := Shader.new()
 	surf_shader.code = PORTAL_SURFACE_SHADER_CODE
+	_surface_mat = ShaderMaterial.new()
+	_surface_mat.shader = surf_shader
+	_surface_mat.set_shader_parameter("accent_color", accent_color())
+	_surface_mat.set_shader_parameter("tex_weight", 0.0)
+	_surface_mat.set_shader_parameter("open_progress", 0.0)
+	_surface_mat.set_shader_parameter("linked", 0.0)
+	_surface_mat.set_shader_parameter("swirl_strength", 0.75)
+
+	_surface_shader_mat = ShaderMaterial.new()
 	_surface_shader_mat.shader = surf_shader
 	_surface_shader_mat.set_shader_parameter("accent_color", accent_color())
 	_surface_shader_mat.set_shader_parameter("tex_weight", 0.0)
+	_surface_shader_mat.set_shader_parameter("open_progress", 0.0)
 
 	_surface_mesh = MeshInstance3D.new()
 	_surface_mesh.name = "PortalSurfaceMesh"
 	_surface_mesh.material_override = _surface_mat
 	_surface_mesh.position = Vector3(0.0, 0.0, 0.015)
 	_surface_mesh.layers = 2
+	_surface_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_surface_mesh)
-	# v1.2.2: 포탈 위 상시 배지(ScaleBadge) 제거 — 배율은 Tab 조준 정보 패널에서만 표시한다.
 
+	_build_burst_particles()
+
+	# v1.2.2: 포탈 위 상시 배지(ScaleBadge) 제거 — 배율은 Tab 조준 정보 패널에서만 표시한다.
 	_rebuild_geometry()
+
+
+func _build_burst_particles() -> void:
+	_burst_particles = GPUParticles3D.new()
+	_burst_particles.name = "PortalBurstParticles"
+	_burst_particles.layers = 2
+	_burst_particles.amount = 48
+	_burst_particles.lifetime = 0.55
+	_burst_particles.one_shot = true
+	_burst_particles.explosiveness = 0.94
+	_burst_particles.randomness = 0.45
+	_burst_particles.emitting = false
+	_burst_particles.local_coords = true
+	_burst_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_burst_particles.visibility_aabb = AABB(Vector3(-3.0, -3.0, -1.0), Vector3(6.0, 6.0, 2.0))
+	_burst_particle_mat = ParticleProcessMaterial.new()
+	_burst_particle_mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	_burst_particle_mat.emission_sphere_radius = 0.35
+	_burst_particle_mat.direction = Vector3(0.0, 0.0, 1.0)
+	_burst_particle_mat.spread = 180.0
+	_burst_particle_mat.initial_velocity_min = 0.6
+	_burst_particle_mat.initial_velocity_max = 3.0
+	_burst_particle_mat.gravity = Vector3(0.0, 0.0, 0.0)
+	_burst_particle_mat.damping_min = 1.2
+	_burst_particle_mat.damping_max = 2.6
+	_burst_particle_mat.scale_min = 0.45
+	_burst_particle_mat.scale_max = 1.3
+	_burst_particle_mat.color = accent_color()
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
+	ramp.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	var gt := GradientTexture1D.new()
+	gt.gradient = ramp
+	_burst_particle_mat.color_ramp = gt
+	_burst_particles.process_material = _burst_particle_mat
+
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.085, 0.085)
+	var pmat := StandardMaterial3D.new()
+	pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	pmat.billboard_keep_scale = true
+	pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	pmat.albedo_color = accent_color()
+	pmat.albedo_texture = _dot_texture()
+	pmat.vertex_color_use_as_albedo = true
+	pmat.disable_receive_shadows = true
+	quad.material = pmat
+	_burst_particles.draw_pass_1 = quad
+	add_child(_burst_particles)
+	_apply_particle_quality()
+
+
+func _apply_particle_quality() -> void:
+	if _burst_particles == null:
+		return
+	var amounts := {"low": 14, "medium": 32, "high": 56}
+	_burst_particles.amount = int(amounts.get(fx_quality, 56))
+	var active := fx_quality != "low"
+	_burst_particles.visible = active
+	if _burst_particle_mat != null:
+		_burst_particle_mat.scale_min = 0.35 if fx_quality == "low" else 0.45
+		_burst_particle_mat.scale_max = 0.9 if fx_quality == "low" else 1.3
+
+
+## v1.3.0: 그래픽 품질 프리셋(low/medium/high)에 맞춰 파티클·셰이더 부하를 조절한다.
+func set_visual_quality(quality: String) -> void:
+	fx_quality = quality if quality in ["low", "medium", "high"] else "high"
+	_apply_particle_quality()
+	var swirl := 0.35 if fx_quality == "low" else (0.6 if fx_quality == "medium" else 0.75)
+	for m in [_surface_mat, _surface_shader_mat]:
+		if m != null:
+			m.set_shader_parameter("swirl_strength", swirl)
+	set_process(true)
 
 
 func _build_trigger() -> void:
@@ -318,8 +657,6 @@ func _build_portal_environment() -> Environment:
 
 
 func _release_subviewport() -> void:
-	if _surface_mat != null:
-		_surface_mat.albedo_texture = null
 	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		if _sub_viewport.get_parent() != null:
@@ -339,23 +676,32 @@ func _rebuild_geometry() -> void:
 	surf.size = Vector2(w, h)
 	_surface_mesh.mesh = surf
 
-	var back := QuadMesh.new()
-	back.size = Vector2(w + border * 1.4, h + border * 1.4)
-	_back_plate_mesh.mesh = back
+	# v1.3.0: 프로시저럴 3D 프레임 모델 — 베벨 링·장치부·발광 트림·뒷판 하우징·스위프 리본
+	if _armor_mesh != null:
+		_armor_mesh.mesh = PortalFrameBuilder.build_beveled_ring(w, h, portal_scale)
+	if _armor_devices != null:
+		_armor_devices.mesh = PortalFrameBuilder.build_armor(w, h, portal_scale)
+	if _frame_emissive_mesh != null:
+		_frame_emissive_mesh.mesh = PortalFrameBuilder.build_emissive_trim(w, h, portal_scale)
+	if _back_plate_mesh != null:
+		_back_plate_mesh.mesh = PortalFrameBuilder.build_back_plate(w, h, portal_scale)
+	if _ring_sweep_mesh != null:
+		_ring_sweep_mesh.mesh = PortalFrameBuilder.build_ring_sweep(w, h, portal_scale)
+	if _burst_particle_mat != null:
+		_burst_particle_mat.emission_sphere_radius = maxf(0.22 * portal_scale, 0.14)
+	if _burst_particles != null and _burst_particles.draw_pass_1 is QuadMesh:
+		var qsz := maxf(0.085 * portal_scale, 0.05)
+		(_burst_particles.draw_pass_1 as QuadMesh).size = Vector2(qsz, qsz)
 
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var ow := w * 0.5 + border
-	var oh := h * 0.5 + border
-	var iw := w * 0.5
-	var ih := h * 0.5
-	_add_quad(st, Vector3(-ow, ih, 0.03), Vector3(ow, ih, 0.03), Vector3(ow, oh, 0.03), Vector3(-ow, oh, 0.03))
-	_add_quad(st, Vector3(-ow, -oh, 0.03), Vector3(ow, -oh, 0.03), Vector3(ow, -ih, 0.03), Vector3(-ow, -ih, 0.03))
-	_add_quad(st, Vector3(-ow, -ih, 0.03), Vector3(-iw, -ih, 0.03), Vector3(-iw, ih, 0.03), Vector3(-ow, ih, 0.03))
-	_add_quad(st, Vector3(iw, -ih, 0.03), Vector3(ow, -ih, 0.03), Vector3(ow, ih, 0.03), Vector3(iw, ih, 0.03))
-	st.generate_normals()
-	_frame_mesh.mesh = st.commit()
-	_frame_mesh.material_override = _frame_mat
+	# _back_plate_mesh는 이제 FrameRoot의 자식이므로 리빌드하면 레이어 2·재질 유지
+	if _back_plate_mesh != null:
+		_back_plate_mesh.layers = 2
+	if _frame_mesh != null:
+		_frame_mesh.layers = 2
+	if _armor_mesh != null:
+		_armor_mesh.layers = 2
+	if _armor_devices != null:
+		_armor_devices.layers = 2
 
 	if _trigger_shape != null and _trigger_shape.shape is BoxShape3D:
 		var box: BoxShape3D = _trigger_shape.shape
@@ -389,13 +735,65 @@ func place(pos: Vector3, basis: Basis, p_scale: float, seed_hosts: Array = []) -
 	_set_host_blocks(seed_hosts)
 	_rebuild_geometry()
 	_refresh_render_mode()
+	# v1.3.0: 포탈이 '뿅' 하고 바로 나타나지 않고 원형 웨이브·프레임 전개·파티클로 열린다.
+	start_open_animation()
+
+
+## v1.3.0: 설치 열기 애니메이션 시작 — 셰이더 원형 펼침 + 프레임 스케일 전개 + 링 스위프 + 파티클 버스트.
+func start_open_animation() -> void:
+	anim_state = "opening"
+	open_anim = 0.0
+	_open_seconds = 0.0
+	_closing_timer = 0.0
+	_sweep_active = true
+	_sweep_time = 0.0
+	_sweep_dir = 1.0
+	_apply_anim_visuals()
+	_play_burst()
+
+
+## v1.3.0: 회수/닫힘 애니메이션 시작 — 수렴 후 소멸.
+func start_close_animation() -> void:
+	anim_state = "closing"
+	_closing_from = maxf(open_anim, 0.6)
+	_closing_timer = CLOSE_ANIM_DURATION
+	open_anim = _closing_from
+	_sweep_active = true
+	_sweep_time = 0.0
+	_sweep_dir = -1.0
+	_apply_anim_visuals()
+	_play_burst()
+
+
+func _play_burst() -> void:
+	if _burst_particles == null or not is_instance_valid(_burst_particles) or not _burst_particles.visible:
+		return
+	_burst_particles.restart()
+	_burst_particles.emitting = true
+	last_burst_count += 1
+
+
+## v1.3.0: 위상 통과(텔레포트) 파동 — 표면에 퍼지는 링 + 파티클.
+func play_transit_effect(strength := 1.0) -> void:
+	transit_flash = clampf(maxf(transit_flash, strength), 0.0, 1.0)
+	_sweep_active = true
+	_sweep_time = 0.0
+	_sweep_dir = 1.0
+	_play_burst()
+	_apply_surface_uniforms(is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed)
+
+
+## v1.3.0: 배율 변조 파동 — 포탈 가장자리 링이 호흡하듯 물결친다.
+func play_scale_wave(strength := 1.0) -> void:
+	scale_wave = clampf(maxf(scale_wave, strength), 0.0, 1.0)
+	_apply_surface_uniforms(is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed)
 
 
 func clear_portal() -> void:
 	_clear_all_apertures(false)
 	host_blocks.clear()
+	var was_shown := visible and is_placed
 	is_placed = false
-	visible = false
 	lod_open_progress = 0.0
 	lod_state = "closed_vortex"
 	_tracked_bodies.clear()
@@ -404,6 +802,15 @@ func clear_portal() -> void:
 	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_refresh_render_mode()
+	if was_shown and is_inside_tree():
+		start_close_animation()
+	else:
+		anim_state = "hidden"
+		open_anim = 0.0
+		visible = false
+		_sweep_active = false
+		if _ring_sweep_mat != null:
+			_ring_sweep_mat.set_shader_parameter("alpha", 0.0)
 
 
 ## v1.2.0: 문턱 충돌 예외 상태 조회/집계 (테스트·디버그용)
@@ -640,20 +1047,51 @@ func _refresh_render_mode() -> void:
 			_sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 			_surface_shader_mat.set_shader_parameter("portal_tex", vp_tex)
 			_surface_shader_mat.set_shader_parameter("accent_color", accent_color())
-			_surface_shader_mat.set_shader_parameter("tex_weight", clampf(lod_open_progress, 0.0, 1.0))
+			_surface_shader_mat.set_shader_parameter("tex_weight", clampf(lod_open_progress, 0.0, 1.0) * open_anim)
 			_surface_mesh.material_override = _surface_shader_mat
+			_apply_surface_uniforms(true)
 			return
 	render_mode = "fallback_shader"
 	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	_surface_mat.albedo_texture = null
 	if _surface_mesh != null:
 		_surface_mesh.material_override = _surface_mat
-	var tint := accent_color()
-	if is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed:
-		_surface_mat.albedo_color = tint.lightened(0.25)
-	else:
-		_surface_mat.albedo_color = tint.darkened(0.55)
+	var linked_ok := is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed
+	_apply_surface_uniforms(linked_ok)
+
+
+## v1.3.0: 두 표면 재질(폴백·SubViewport)에 공통 셰이더 유니폼을 반영한다.
+func _apply_surface_uniforms(linked_ok: bool) -> void:
+	var pulse := 0.65 + 0.22 * sin(_pulse_time * 5.2)
+	var linked_f := 1.0 if linked_ok else 0.0
+	var op := clampf(open_anim, 0.0, 1.0)
+	for m in [_surface_mat, _surface_shader_mat]:
+		if m == null:
+			continue
+		m.set_shader_parameter("pulse", pulse)
+		m.set_shader_parameter("open_progress", op)
+		m.set_shader_parameter("linked", linked_f)
+		m.set_shader_parameter("transit_flash", transit_flash)
+		m.set_shader_parameter("scale_wave", scale_wave)
+		m.set_shader_parameter("energy_amount", 1.0)
+	if _surface_shader_mat != null:
+		_surface_shader_mat.set_shader_parameter("tex_weight", clampf(lod_open_progress, 0.0, 1.0) * op)
+
+
+## v1.3.0: 열기/닫기 애니메이션의 프레임 전개 스케일을 반영한다.
+func _apply_anim_visuals() -> void:
+	var t := clampf(open_anim, 0.0, 1.0)
+	if _frame_root != null:
+		var sc := 1.0
+		if anim_state == "opening":
+			sc = lerpf(FRAME_INSET_SCALE, 1.0, _ease_out_back(t))
+		elif anim_state == "closing":
+			sc = lerpf(FRAME_INSET_SCALE * 0.86, 1.0, t)
+		elif anim_state == "hidden":
+			sc = FRAME_INSET_SCALE
+		_frame_root.scale = Vector3.ONE * maxf(sc, 0.001)
+		_frame_root.visible = visible
+	_apply_surface_uniforms(is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed)
 
 
 func update_portal_camera(viewer_cam: Camera3D, base_vp_size := Vector2i(1280, 720)) -> Transform3D:
@@ -696,17 +1134,48 @@ func register_exit_lock(body: Node3D, duration := 0.25) -> void:
 
 func _process(delta: float) -> void:
 	_pulse_time += delta
-	if _frame_mat != null and is_placed:
-		var pulse := 2.0 + 0.55 * sin(_pulse_time * 4.5)
-		_frame_mat.emission_energy_multiplier = pulse
-	if render_mode == "fallback_shader" and _surface_mat != null and is_placed:
-		var linked_ok := linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed
-		var base := accent_color()
-		var bright := (0.65 + 0.22 * sin(_pulse_time * 5.2)) if linked_ok else 0.25
-		_surface_mat.albedo_color = base * Color(bright, bright, bright, 1.0)
-	elif render_mode == "subviewport" and _surface_shader_mat != null:
-		_surface_shader_mat.set_shader_parameter("tex_weight", clampf(lod_open_progress, 0.0, 1.0))
-		_surface_shader_mat.set_shader_parameter("pulse", 0.65 + 0.22 * sin(_pulse_time * 5.2))
+	# v1.3.0: 열기/닫기 애니메이션 상태 머신
+	if anim_state == "opening":
+		_open_seconds += delta
+		open_anim = clampf(_open_seconds / OPEN_ANIM_DURATION, 0.0, 1.0)
+		if open_anim >= 1.0:
+			anim_state = "open"
+	elif anim_state == "closing":
+		_closing_timer = maxf(0.0, _closing_timer - delta)
+		open_anim = _closing_from * clampf(_closing_timer / CLOSE_ANIM_DURATION, 0.0, 1.0)
+		if _closing_timer <= 0.0:
+			anim_state = "hidden"
+			open_anim = 0.0
+			visible = false
+			_sweep_active = false
+			if _ring_sweep_mat != null:
+				_ring_sweep_mat.set_shader_parameter("alpha", 0.0)
+	# 링 스위프(열기: 둘레를 따라 밖으로 / 닫기: 안으로 수렴)
+	if _sweep_active and _ring_sweep_mat != null:
+		_sweep_time += delta
+		var sweep_dur := (OPEN_ANIM_DURATION + 0.12) if _sweep_dir > 0.0 else (CLOSE_ANIM_DURATION + 0.10)
+		var st := clampf(_sweep_time / sweep_dur, 0.0, 1.0)
+		if st >= 1.0:
+			_sweep_active = false
+			_ring_sweep_mat.set_shader_parameter("alpha", 0.0)
+		else:
+			var prog := st if _sweep_dir > 0.0 else (1.0 - st)
+			_ring_sweep_mat.set_shader_parameter("progress", prog)
+			_ring_sweep_mat.set_shader_parameter("alpha", sin(st * PI) * 0.95)
+	# 통과·배율 파동 감쇠
+	transit_flash = move_toward(transit_flash, 0.0, delta * TRANSIT_FLASH_DECAY)
+	scale_wave = move_toward(scale_wave, 0.0, delta * SCALE_WAVE_DECAY)
+	# 프레임·코어 발광 펄스
+	if _frame_mat != null:
+		_frame_mat.emission_energy_multiplier = (2.3 + 0.6 * sin(_pulse_time * 4.5)) * (0.55 + 0.45 * open_anim)
+	if _core_mat != null:
+		_core_mat.emission_energy_multiplier = 3.6 + 0.9 * sin(_pulse_time * 6.3 + 0.7)
+	if _back_mat != null:
+		_back_mat.emission_energy_multiplier = 0.45 + 0.20 * sin(_pulse_time * 2.7)
+	if _frame_root != null:
+		_apply_anim_visuals()
+	else:
+		_apply_surface_uniforms(is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed)
 
 
 func _physics_process(delta: float) -> void:
@@ -967,4 +1436,8 @@ func teleport_body_now(body: Node3D) -> bool:
 		release_aperture_for(held_ref as Node3D)
 		linked_portal.release_aperture_for(held_ref as Node3D)
 	emit_signal("body_teleported", body, self, linked_portal, res)
+	# v1.3.0: 위상 통과 파동 — 들어온 포탈과 나온 포탈 양쪽에 링 파동 + 파티클
+	play_transit_effect(1.0)
+	if linked_portal != null and is_instance_valid(linked_portal):
+		linked_portal.play_transit_effect(1.0)
 	return true

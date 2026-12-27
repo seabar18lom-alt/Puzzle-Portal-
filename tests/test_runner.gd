@@ -38,7 +38,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.2.3 (비스듬한 시선 포탈 화면 검은 잘림 — 평면 클리핑 근본 수정) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.3.0 (비주얼 패스: 포탈 3D 모델·셰이더·열기 연출 · 스킬 이펙트 · HUD/아이콘 · 기물 모델) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -64,6 +64,7 @@ func _run_all() -> void:
 	await _test_v121_systems()
 	await _test_v122_systems()
 	await _test_v123_systems()
+	await _test_v130_systems()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -2963,3 +2964,495 @@ func _test_v123_stage33_oblique_view() -> void:
 	check(not PortalMathRef.should_clip_fragment(viewer_pos, host_pt, clip_plane), "3-3 메인 카메라 시점(평면 앞)에서는 같은 벽이 클리핑되지 않음")
 	check(int(chamber._mat_portalable_tile.get_shader_parameter("portal_clip_count")) == 2, "3-3 타일 셰이더에 출구 평면 2개 활성")
 	pm.clear_all()
+# ── 26. v1.3.0 비주얼 패스 ────────────────────────────────────────────────
+
+const PropModelBuilderRef = preload("res://scripts/fx/prop_model_builder.gd")
+const SkillFxRef = preload("res://scripts/fx/skill_fx.gd")
+
+func _spawn_v130_game() -> Node:
+	var sp := "user://t_v130_settings.cfg"
+	var rp := "user://t_v130_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	return game
+
+
+func _test_v130_systems() -> void:
+	section("26. v1.3.0 비주얼 패스 — 포탈 3D 모델·셰이더·열기/닫기 연출 / 스킬 이펙트 / HUD·아이콘 / 기물 모델")
+	_cleanup()
+	await process_frame
+	await _test_v130_portal_shaders_and_frame()
+	await _test_v130_portal_open_close_and_fx()
+	await _test_v130_skill_fx()
+	await _test_v130_hud_icons()
+	await _test_v130_prop_models()
+
+
+func _test_v130_portal_shaders_and_frame() -> void:
+	print("  [26-1] 포탈 표면 셰이더 확장 · 3D 프레임 모델 · 품질 프리셋 연동")
+	_cleanup()
+	await process_frame
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+	pm.blue_portal.place(Vector3(0, 2, -5), Basis.IDENTITY, 1.0)
+	var pn: PortalNode = pm.blue_portal
+
+	# 표면 셰이더: 소용돌이·열림 마스크·통과/배율 파동·RIM·프레넬·SCREEN_UV 모두 포함
+	var scode: String = pn._surface_shader_mat.shader.code
+	check(scode.find("SCREEN_UV") >= 0 and scode.find("swirl_strength") >= 0 and scode.find("open_progress") >= 0, "포탈 표면 셰이더에 SCREEN_UV·스월·열림 마스크 존재")
+	check(scode.find("transit_flash") >= 0 and scode.find("scale_wave") >= 0 and scode.find("NORMAL") >= 0 and scode.find("VIEW") >= 0, "포탈 표면 셰이더에 통과 파동·배율 파동·프레넬(NORMAL/VIEW) 존재")
+	check(scode.find("discard") >= 0 and scode.find("px_hash") >= 0 and scode.find("px_fbm") >= 0, "포탈 표면 셰이더에 원형 열림 discard·에너지 노이즈 해시/FBM 함수 존재")
+	var unames: Array[String] = []
+	for u in pn._surface_shader_mat.shader.get_shader_uniform_list():
+		unames.append(str(u["name"]))
+	var required_u := ["portal_tex", "tex_weight", "pulse", "accent_color", "open_progress", "linked", "swirl_strength", "transit_flash", "scale_wave", "energy_amount"]
+	var missing_u: Array[String] = []
+	for rn in required_u:
+		if not unames.has(rn):
+			missing_u.append(rn)
+	check(missing_u.is_empty() and unames.size() >= 10, "포탈 표면 셰이더 유니폼 10종 파싱", str(missing_u))
+	check(pn._surface_mat is ShaderMaterial and pn._surface_mat.shader == pn._surface_shader_mat.shader, "폴백·SubViewport 표면 재질이 같은 확장 셰이더 공유")
+	check(pn._ring_sweep_mat != null and pn._ring_sweep_mat.shader != null and pn._ring_sweep_mat.shader.code.find("progress") >= 0 and pn._ring_sweep_mat.shader.get_shader_uniform_list().size() >= 3, "열기/닫기 링 스위프 셰이더 파싱(color·progress·alpha)")
+	check(pm._ghost_shader_mat != null and pm._ghost_shader_mat.shader.code.find("charge") >= 0 and pm._ghost_shader_mat.shader.get_shader_uniform_list().size() >= 4, "고스트 프리뷰 홀로그램 셰이더 파싱(tint·alpha·charge·nudged)")
+
+	# 3D 프레임 모델: 베벨 링·장치부·발광 트림·뒷판·스위프 모두 ArrayMesh
+	var parts := {
+		"베벨 링": pn._armor_mesh,
+		"장치부(브래킷·포드·볼트)": pn._armor_devices,
+		"발광 트림": pn._frame_mesh,
+		"뒷판 하우징": pn._back_plate_mesh,
+		"링 스위프": pn._ring_sweep_mesh,
+	}
+	var all_mesh := true
+	var all_layer2 := true
+	var counts := {}
+	for label in parts.keys():
+		var mi: MeshInstance3D = parts[label]
+		if mi == null or not (mi.mesh is ArrayMesh) or mi.mesh.get_surface_count() < 1:
+			all_mesh = false
+		else:
+			var arr: Array = mi.mesh.surface_get_arrays(0)
+			counts[label] = (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		if mi == null or mi.layers != 2:
+			all_layer2 = false
+	check(all_mesh, "포탈 3D 프레임 5개 부품 모두 ArrayMesh 생성", str(counts))
+	check(int(counts.get("베벨 링", 0)) > 1000 and int(counts.get("장치부(브래킷·포드·볼트)", 0)) > 800 and int(counts.get("발광 트림", 0)) > 300 and int(counts.get("링 스위프", 0)) > 200, "프레임 부품 정점 수가 모델링 수준(링1000+·장치800+·트림300+·스위프200+)", str(counts))
+	check(all_layer2 and pn._surface_mesh.layers == 2 and pn._burst_particles.layers == 2, "프레임·스위프·파티클 모두 레이어 2(포탈 카메라 culling 1에 안 보임)")
+	check(pn._metal_mat.albedo_texture != null and pn._metal_mat.normal_enabled and pn._metal_mat.normal_texture != null and pn._metal_mat.roughness_texture != null, "프레임 금속 재질에 metalplates006 알베도·노멀·러프니스 텍스처 연결")
+	check(pn._burst_particles is GPUParticles3D and pn._burst_particles.draw_pass_1 is QuadMesh and pn._burst_particles.one_shot, "열기/닫기 파티클 GPUParticles3D(one_shot·글로우 쿼드) 구성")
+
+	# 배율에 따라 프레임 지오메트리 크기 변화 (같은 정점 수, 다른 AABB)
+	pn.place(Vector3(0, 2, -5), Basis.IDENTITY, 0.5)
+	var aabb_small: AABB = pn._armor_mesh.mesh.get_aabb()
+	var v_small: int = (pn._armor_mesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+	pn.place(Vector3(0, 2, -5), Basis.IDENTITY, 2.0)
+	var aabb_big: AABB = pn._armor_mesh.mesh.get_aabb()
+	check(aabb_big.size.y > aabb_small.size.y * 2.2 and v_small == int((pn._armor_mesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()), "포탈 배율 0.5x→2.0x 시 프레임 지오메트리가 비례 확대(정점 수 동일)", "%.2f→%.2f" % [aabb_small.size.y, aabb_big.size.y])
+	var trig: BoxShape3D = pn._trigger_shape.shape
+	check(trig.size.x > 2.5 and trig.size.y > 4.0, "배율 확대 시 트리거 개구부도 물리 계약대로 확대", str(trig.size))
+
+	# 품질 프리셋 연동
+	pn.set_visual_quality("low")
+	check(pn.fx_quality == "low" and pn._burst_particles.amount == 14 and not pn._burst_particles.visible and absf(float(pn._surface_mat.get_shader_parameter("swirl_strength")) - 0.35) < 0.001, "품질 low: 파티클 14·숨김·스월 0.35")
+	pn.set_visual_quality("medium")
+	check(pn.fx_quality == "medium" and pn._burst_particles.amount == 32 and pn._burst_particles.visible and absf(float(pn._surface_mat.get_shader_parameter("swirl_strength")) - 0.6) < 0.001, "품질 medium: 파티클 32·스월 0.6")
+	pn.set_visual_quality("bogus")
+	check(pn.fx_quality == "high" and pn._burst_particles.amount == 56 and absf(float(pn._surface_mat.get_shader_parameter("swirl_strength")) - 0.75) < 0.001, "알 수 없는 품질 문자열은 high 로 안전 처리")
+
+
+func _test_v130_portal_open_close_and_fx() -> void:
+	print("  [26-2] 포탈 열기/닫기 애니메이션 · 통과/배율 파동 · 게임 설정 품질 연동")
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v130_game()
+	await process_frame
+	game.start_stage(1)
+	await process_frame
+	var wall_l: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var wall_r: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	var hit_l := _face_hit(wall_l, Vector3(1, 0, 0))
+	game.portal_mgr.try_place_from_hit(hit_l, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var bp: PortalNode = game.portal_mgr.blue_portal
+	check(bp.anim_state == "opening" and bp.open_anim < 0.4 and bp._frame_root.scale.x < 0.98, "포탈 설치 직후 opening 상태 — 프레임이 안쪽에서 전개 중", "scale=%.2f" % bp._frame_root.scale.x)
+	check(bp.last_burst_count >= 1 and bp._sweep_active and bp._burst_particles.emitting, "설치 직후 파티클 버스트·링 스위프 활성")
+	await process_frame
+	check(float(bp._ring_sweep_mat.get_shader_parameter("alpha")) > 0.0 and bp._sweep_active, "링 스위프 발광 꼬리가 둘레를 회전 중")
+	await create_timer(0.5).timeout
+	check(bp.anim_state == "open" and absf(bp.open_anim - 1.0) < 0.001 and absf(bp._frame_root.scale.x - 1.0) < 0.02, "0.3초 뒤 opening → open, 프레임 스케일 1.0 안착", "state=%s anim=%.2f" % [bp.anim_state, bp.open_anim])
+	check(absf(float(bp._surface_mat.get_shader_parameter("open_progress")) - 1.0) < 0.02, "열림 완료 후 셰이더 open_progress=1.0")
+
+	# 위상 통과 파동
+	bp.play_transit_effect(1.0)
+	await process_frame
+	check(bp.transit_flash > 0.5 and float(bp._surface_mat.get_shader_parameter("transit_flash")) > 0.5, "통과 파동: transit_flash > 0.5 + 셰이더 반영")
+	# 배율 변조 파동 — 매니저 selected_scale 변경이 설치된 포탈에 전달
+	bp.transit_flash = 0.0
+	game.portal_mgr.set_selected_scale(1.5)
+	await process_frame
+	check(bp.scale_wave > 0.5 and float(bp._surface_mat.get_shader_parameter("scale_wave")) > 0.3, "배율 변조: set_selected_scale(1.5) → 포탈 가장자리 scale_wave 파동")
+	game.portal_mgr.set_selected_scale(1.0)
+	await process_frame
+
+	# 회수(Q) → 즉시 is_placed=false, 닫힘 애니메이션 후 숨김
+	var wd: Dictionary = game.portal_mgr.withdraw_portal(PortalNodeRef.PortalColor.BLUE)
+	check(bool(wd["ok"]) and not bp.is_placed and bp.anim_state == "closing" and bp.visible and bp.open_anim > 0.0, "회수 직후 is_placed=false · closing 상태로 수렴 시작(바로 사라지지 않음)")
+	await create_timer(0.4).timeout
+	check(bp.anim_state == "hidden" and not bp.visible and bp.open_anim == 0.0 and float(bp._ring_sweep_mat.get_shader_parameter("alpha")) <= 0.001, "닫힘 0.2초 뒤 hidden · visible=false · 스위프 alpha 0")
+
+	# 닫히는 도중 재설치 → 다시 열림
+	game.portal_mgr.try_place_from_hit(hit_l, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	game.portal_mgr.withdraw_portal(PortalNodeRef.PortalColor.BLUE)
+	check(bp.anim_state == "closing", "재회수 → closing")
+	game.portal_mgr.try_place_from_hit(hit_l, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	await process_frame
+	check(bp.is_placed and bp.visible and bp.anim_state == "opening", "닫히던 포탈을 다시 설치하면 opening 으로 정상 전환")
+
+	# 게임 설정 품질 프리셋 연동
+	game.settings.apply_quality_preset("low")
+	game._apply_settings_to_scene()
+	await process_frame
+	check(bp.fx_quality == "low" and bp._burst_particles.amount == 14 and not bp._burst_particles.visible, "설정 low 프리셋 → 포탈 파티클 14·숨김")
+	game.settings.apply_quality_preset("high")
+	game._apply_settings_to_scene()
+	await process_frame
+	check(bp.fx_quality == "high" and bp._burst_particles.amount == 56 and bp._burst_particles.visible, "설정 high 프리셋 → 포탈 파티클 56·표시")
+	game.portal_mgr.clear_all()
+	await process_frame
+
+
+func _test_v130_skill_fx() -> void:
+	print("  [26-3] 스킬 6종 이펙트 — 염력 조준/테더/투척 · 회수 빔 · 설치 게이지 · 배율 펄스 · 위상 통과/청출어람 · 해금 배너")
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v130_game()
+	await process_frame
+	game.start_stage(3)
+	await process_frame
+	var hud: HudView = game.hud
+	var fx: SkillFx = game.skill_fx
+	# 스킬 해금 배너 (stage 3 최초 진입: 포탈 설치·염력·회수 해금)
+	check(hud.unlock_panel.visible and hud.unlock_icon.texture != null and hud.unlock_name_label.text.find("포탈 설치") >= 0, "스킬 해금 배너: 아이콘 + '포탈 설치' 이름 표시", hud.unlock_name_label.text)
+	check(hud.unlock_key_label.text.find("E") >= 0, "스킬 해금 배너에 단축키 안내")
+	await process_frame
+	await physics_frame
+	await process_frame
+	var cube: GrabbableCube = game.chamber.cubes[0]
+	# object_manip: 조준 필드
+	game.player.global_position = Vector3(cube.global_position.x + 1.1, 0.05, cube.global_position.z + 1.4)
+	_aim_player_at(game, cube.global_position)
+	game.player._apply_camera_rotation()
+	await physics_frame
+	await process_frame
+	game._update_crosshair_feedback()
+	await process_frame
+	check(fx.aim_ring.visible and fx.aim_ring.global_position.distance_to(cube.global_position) < 0.7, "염력 조준 필드: 조준한 기물 중심에 회전 링 표시")
+	check(hud.crosshair.aim_state == "grabbable", "조준 피드백 grabbable 상태")
+	# 집기 → 테더 + 회전 링
+	var grabbed: bool = game.player.toggle_grab()
+	await process_frame
+	await process_frame
+	check(grabbed and fx.held_ring.visible and fx.tether.visible, "염력 집기: 잡은 물체 주위 링 + 홀드 포인트→물체 테더 표시")
+	check(hud._skill_glow.has("object_manip"), "스킬 레일 object_manip 슬롯 발동 하이라이트")
+	# 투척 → 버스트
+	game.player.throw_held_cube()
+	await process_frame
+	await process_frame
+	check(not fx.held_ring.visible and not fx.tether.visible and fx.active_transient_count() >= 1, "투척/놓기: 테더 해제 + 확산 링 버스트 생성")
+
+	# portal_recall: 회수 빔 (조준 성공)
+	var wall_l: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(wall_l, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	await process_frame
+	var bp: PortalNode = game.portal_mgr.blue_portal
+	game.player.global_position = Vector3(bp.global_position.x + 3.5, 0.05, bp.global_position.z)
+	_aim_player_at(game, bp.global_position)
+	game.player._apply_camera_rotation()
+	await physics_frame
+	await process_frame
+	var rec: Dictionary = game.trigger_portal_recall()
+	check(bool(rec.get("ok", false)) and fx.recall_beam.visible and fx.last_effect_name == "recall_beam", "포탈 회수(Q): 카메라→포탈 회수 빔 표시")
+	check(hud.screen_fx.recall_t >= 0.0 and hud._skill_glow.has("portal_recall"), "회수 성공 HUD 수렴 피드백 + 레일 하이라이트")
+	var rec2: Dictionary = game.trigger_portal_recall()
+	check(not bool(rec2.get("ok", true)) and hud.screen_fx.denied_t >= 0.0, "빈 허공 Q: 실패 시 붉은 거부 피드백(새 빔 없음)")
+
+	# portal_place: 0.3초 준비 게이지 + 고스트 홀로그램 charge
+	_aim_player_at(game, Vector3(-6.0, 1.75, 1.0))
+	game.player.global_position = Vector3(-2.0, 0.05, 1.0)
+	game.player.yaw = deg_to_rad(90.0)
+	game.player.pitch = 0.0
+	game.player._apply_camera_rotation()
+	game.begin_portal_skill(PortalNodeRef.PortalColor.BLUE)
+	game.portal_skill_charge = 0.15
+	game._update_portal_skill_preview()
+	await process_frame
+	check(hud.crosshair.charge_active and hud.crosshair.charge > 0.4 and hud.crosshair.charge < 0.95, "포탈 설치(E): 크로스헤어 충전 링 0.3초 진행 중", "charge=%.2f" % hud.crosshair.charge)
+	check(float(game.portal_mgr._ghost_shader_mat.get_shader_parameter("charge")) > 0.4 and hud.placement_panel.visible, "고스트 프리뷰 홀로그램이 충전율을 반영 + 설치 패널 표시")
+	check(hud.charge_label.text.find("준비") >= 0 or hud.charge_label.text.find("확정") >= 0, "충전 링 아래 준비 안내 문구 표시", hud.charge_label.text)
+
+	# scale_shift: 배율 변조 펄스
+	var ns: float = game.adjust_portal_skill_scale(0.25)
+	await process_frame
+	check(absf(ns - 1.25) < 0.01 and hud.scale_pop_label.text == "1.25x" and hud.crosshair.scale_flash > 0.0 and hud.screen_fx.scale_t >= 0.0, "배율 변조: 1.25x 팝업 + 크로스헤어/스크린 펄스", hud.scale_pop_label.text)
+	game.cancel_portal_skill()
+	await process_frame
+	check(not hud.crosshair.charge_active and not hud.placement_panel.visible, "취소 시 충전 링·패널 정리")
+	# wheel 배율 변경도 같은 펄스
+	var prev_scale: float = game.portal_mgr.selected_scale
+	game.cycle_portal_scale(1)
+	await process_frame
+	check(game.portal_mgr.selected_scale > prev_scale and hud.crosshair.scale_flash > 0.0, "휠 배율 변경도 펄스 피드백")
+	game.portal_mgr.set_selected_scale(1.0)
+
+	# portal_transit + momentum_mastery(청출어람) — stage 7(해금) vs stage 1(미해금)
+	game.start_stage(7)
+	await process_frame
+	var wl7: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var wr7: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(wl7, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	game.portal_mgr.try_place_from_hit(_face_hit(wr7, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	await create_timer(0.5).timeout
+	var bp7: PortalNode = game.portal_mgr.blue_portal
+	game.player.reset_at(bp7.global_position + bp7.global_transform.basis.z * 0.8 + Vector3(0, -0.85, 0), 0.0, 1.0)
+	await physics_frame
+	var fov_before: float = game.player.camera.fov
+	bp7.teleport_body_now(game.player)
+	check(game.player.phase_kick > 0.0 and game.player.camera.fov > fov_before + 0.3, "청출어람(해금): 통과 직후 카메라 FOV 가속 킥", "kick=%.2f fov=%.2f→%.2f" % [game.player.phase_kick, fov_before, game.player.camera.fov])
+	check(hud.screen_fx.transit_t >= 0.0 and hud.screen_fx.transit_mastery and hud.screen_fx.streaks_t >= 0.0, "청출어람: 골드 스트릭 + 통과 리플 HUD 이펙트")
+	check(hud._skill_glow.has("momentum_mastery") and hud._skill_glow.has("portal_transit"), "통과 시 위상 통과·청출어람 레일 하이라이트")
+
+	# 미해금(스테이지 1)에서는 청출어람 킥 없음
+	game.start_stage(1)
+	await process_frame
+	var wl1: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var wr1: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(wl1, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	game.portal_mgr.try_place_from_hit(_face_hit(wr1, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	await create_timer(0.5).timeout
+	var bp1: PortalNode = game.portal_mgr.blue_portal
+	# 같은 게임 인스턴스는 이전 스테이지에서 해금한 스킬이 남으므로 1-1 상태(미해금)로 되돌린다
+	game.skill_tree.unlocked["momentum_mastery"] = false
+	game.player.phase_kick = 0.0
+	game.player.reset_at(bp1.global_position + bp1.global_transform.basis.z * 0.8 + Vector3(0, -0.85, 0), 0.0, 1.0)
+	await physics_frame
+	bp1.teleport_body_now(game.player)
+	check(absf(game.player.phase_kick) < 0.001 and hud.screen_fx.transit_t >= 0.0 and not hud.screen_fx.transit_mastery, "청출어람 미해금(1-1): 통과 리플만 있고 카메라 킥·스트릭 없음")
+	game.portal_mgr.clear_all()
+	await process_frame
+
+
+func _test_v130_hud_icons() -> void:
+	print("  [26-4] HUD·UI·스킬 아이콘 — 레일·스킬 트리 카드·충전 링·퀵슬롯 스와치·해금 배너")
+	_cleanup()
+	await process_frame
+	# 스킬 아이콘 6종 PNG 리소스 존재·해상도
+	var icon_ok := true
+	var icon_detail := ""
+	for n in SkillTreeRef.NODES:
+		var nid := str(n["id"])
+		var p128 := "res://assets/icons/skills/%s.png" % nid
+		var p256 := "res://assets/icons/skills/%s@256.png" % nid
+		if not ResourceLoader.exists(p128) or not ResourceLoader.exists(p256):
+			icon_ok = false
+			icon_detail += nid + ":missing "
+			continue
+		var tex: Texture2D = UiThemeRef.skill_icon(nid)
+		if tex == null or tex.get_width() != 128 or tex.get_height() != 128:
+			icon_ok = false
+			icon_detail += nid + ":bad "
+	check(icon_ok, "스킬 아이콘 6종 PNG(128px) + 256px 원본 존재 · UiTheme.skill_icon 로드", icon_detail)
+
+	var game: Node = _spawn_v130_game()
+	await process_frame
+	game.start_stage(1)
+	await process_frame
+	var hud: HudView = game.hud
+	check(hud.skill_slots.size() == 6 and hud.skill_node_buttons.size() == 6, "HUD 스킬 레일 6슬롯 · 스킬 트리 카드 6개 구성")
+	var rail_ok := true
+	var locked_dim_ok := false
+	var cards_icon_ok := true
+	for n in SkillTreeRef.NODES:
+		var nid := str(n["id"])
+		var slot: Dictionary = hud.skill_slots.get(nid, {})
+		if slot.is_empty() or slot["panel"] == null or slot["icon"].texture != UiThemeRef.skill_icon(nid):
+			rail_ok = false
+			continue
+		var unl: bool = game.skill_tree.is_unlocked(nid)
+		if not unl and sslot_alpha(slot["icon"]) < 0.6:
+			locked_dim_ok = true
+		if unl and sslot_alpha(slot["icon"]) > 0.95 and nid == "portal_transit":
+			pass
+		var b: Button = hud.skill_node_buttons.get(nid, null)
+		if b == null or b.icon != UiThemeRef.skill_icon(nid):
+			cards_icon_ok = false
+	check(rail_ok, "스킬 레일 각 슬롯 아이콘이 스킬 아이콘과 일치")
+	check(locked_dim_ok, "1-1 미해금 스킬은 레일에서 흐리게(alpha<0.6) 표시")
+	check(cards_icon_ok, "스킬 트리 카드 버튼 6개 모두 아이콘 지정")
+	# 호버 툴팁 아이콘
+	hud._on_skill_hover("portal_recall")
+	check(hud.skill_tooltip_label.text.find("Q") >= 0 and hud.skill_tooltip_icon.texture == UiThemeRef.skill_icon("portal_recall"), "스킬 호버: 툴팁 + 아이콘 갱신")
+	# 스킬 트리 열면 해금 배너·토스트가 패널 위로 겹치지 않게 숨김
+	hud.show_toast("t", 2.0)
+	hud.show_skill_unlock("portal_recall")
+	check(hud.unlock_panel.visible and hud.toast_panel.visible, "배너·토스트 표시")
+	hud.set_skill_tree_visible(true)
+	check(not hud.unlock_panel.visible and not hud.toast_panel.visible, "스킬 트리 열기 → 배너·토스트 숨겨 패널 가림 방지")
+	hud.set_skill_tree_visible(false)
+
+	# 충전 링·배율 팝업·수직 피드백
+	hud.update_placement_hud(true, "포탈", 1.25, true, "", 0.5)
+	check(hud.placement_scale_label.text == "1.25x" and hud.crosshair.charge_active and absf(hud.crosshair.charge - 0.5) < 0.001 and hud.charge_label.text.find("50%") >= 0, "설치 HUD: 1.25x 배율 라벨 · 충전 링 50% · 문구")
+	hud.update_placement_hud(false, "", 1.0, false, "")
+	check(not hud.crosshair.charge_active and hud.charge_label.text == "", "설치 HUD 비활성 시 충전 링·문구 해제")
+	hud.pulse_scale_change(1.75)
+	check(hud.scale_pop_label.text == "1.75x" and hud.crosshair.scale_flash > 0.0 and hud.emitter_label.text == "발사 1.75x", "배율 변조 팝업 1.75x + 발사 배율 라벨 동기화")
+	hud.play_transit_fx(1.5, true)
+	check(hud.screen_fx.transit_t >= 0.0 and hud.screen_fx.transit_mastery, "HUD 위상 통과 리플 + 청출어람 스트릭 플래그")
+	hud.play_denied_fx()
+	check(hud.screen_fx.denied_t >= 0.0, "HUD 거부 피드백 플래그")
+	# 퀵슬롯 스와치 아이콘
+	hud.refresh_quickslots(game.inventory.slots, 0)
+	check(hud.quickslot_buttons[0].icon != null and hud.quickslot_buttons[0].text.find("청록") >= 0, "퀵슬롯: 청록 아이템 색 스와치 아이콘 + 이름")
+	check(hud.quickslot_buttons[3].icon == null and hud.quickslot_buttons[3].text == "4", "빈 퀵슬롯: 아이콘 없음 · 번호만 표시")
+	# 스킬 해금 배너 내용
+	hud.show_skill_unlock("momentum_mastery")
+	check(hud.unlock_panel.visible and hud.unlock_name_label.text.find("청출어람") >= 0 and hud.unlock_icon.texture != null, "스킬 해금 배너: 청출어람 이름·아이콘")
+	# 상단 칩·스킬 패널 스타일(유리 패널) 적용
+	check(hud._glass(UiThemeRef.CYAN, Color(0.03, 0.05, 0.09, 0.9), 14, 2, 0.2) is StyleBoxFlat, "UiTheme.glass_stylebox 유리 패널 스타일 생성")
+
+
+func sslot_alpha(tr: TextureRect) -> float:
+	return tr.modulate.a
+
+
+func _test_v130_prop_models() -> void:
+	print("  [26-5] 기물 3D 모델 — 보안 게이트·출구 아치·압력 발판·크레이트/구형(경량·중량·중형) · 물리 계약 불변")
+	# ── 빌더 단위 검증 ──
+	var gm: ArrayMesh = PropModelBuilderRef.build_gate_frame(Vector3(3.3, 3.6, 0.35))
+	var ga: Array = gm.surface_get_arrays(0)
+	var gv: PackedVector3Array = ga[Mesh.ARRAY_VERTEX]
+	var gaabb: AABB = gm.get_aabb()
+	check(gv.size() > 1500 and gaabb.size.x > 3.25 and gaabb.size.y > 3.55 and gaabb.size.z > 0.3, "보안 게이트 프레임: 베벨 문틀·문짝·X브레이스·잠금 코어 메시(정점 1500+)", "verts=%d aabb=%s" % [gv.size(), str(gaabb.size)])
+	var gp: ArrayMesh = PropModelBuilderRef.build_gate_panel(Vector3(3.3, 3.6, 0.35))
+	var guv: PackedVector2Array = gp.surface_get_arrays(0)[Mesh.ARRAY_TEX_UV]
+	var uv_ok := true
+	for uv in guv:
+		if uv.x < -0.001 or uv.x > 1.001 or uv.y < -0.001 or uv.y > 1.001:
+			uv_ok = false
+	check(uv_ok and guv.size() >= 12, "게이트 에너지 패널 UV 0..1 정규화(셰이더 패턴 중앙 정렬)")
+	var gsh := Shader.new()
+	gsh.code = PropModelBuilderRef.GATE_FIELD_SHADER
+	check(gsh.get_shader_uniform_list().size() >= 3 and PropModelBuilderRef.GATE_FIELD_SHADER.find("ALPHA") >= 0, "게이트 에너지 필드 셰이더 파싱")
+	var em: ArrayMesh = PropModelBuilderRef.build_exit_ring()
+	check(em.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size() > 1000 and em.get_aabb().size.x > 2.5 and em.get_aabb().size.y > 2.5 and em.get_aabb().size.z > 0.3, "출구 아치 링 메시: 회전체 링 + 4방향 브래킷 + 크레스트")
+	var esh := Shader.new()
+	esh.code = PropModelBuilderRef.EXIT_MEMBRANE_SHADER
+	check(esh.get_shader_uniform_list().size() >= 2, "출구 에너지 막 셰이더 파싱")
+	var psh := Shader.new()
+	psh.code = PropModelBuilderRef.PLATE_PAD_SHADER
+	check(psh.get_shader_uniform_list().size() >= 2, "압력 발판 패드 셰이더 파싱")
+	var crate_parts_ok := true
+	for st in ["light", "medium", "heavy"]:
+		for m in [PropModelBuilderRef.build_crate_body(st), PropModelBuilderRef.build_crate_trim(st), PropModelBuilderRef.build_crate_glow(st)]:
+			if not (m is ArrayMesh) or m.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size() < 24:
+				crate_parts_ok = false
+	var cb_aabb: AABB = PropModelBuilderRef.build_crate_body("heavy").get_aabb()
+	check(crate_parts_ok and absf(cb_aabb.size.x - 0.85) < 0.001 and absf(cb_aabb.size.y - 0.85) < 0.001, "크레이트 본체·트림·발광 3등급 모두 생성 + 본체 AABB 0.85m 계약 유지", str(cb_aabb.size))
+	var orb_ok := true
+	for st in ["light", "medium", "heavy"]:
+		var om: ArrayMesh = PropModelBuilderRef.build_orb_trim(st)
+		var og: ArrayMesh = PropModelBuilderRef.build_orb_glow(st)
+		if om == null or og == null or om.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size() < 200 or og.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size() < 100:
+			orb_ok = false
+	check(orb_ok, "구형(오브) 트림(벨트·자오선·캡)·발광 메시 3등급 생성")
+
+	# ── 실제 게임 기물 검증 ──
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v130_game()
+	await process_frame
+	game.start_stage(3)
+	await process_frame
+	await physics_frame
+	# 보안 게이트
+	var gate: DoorGate = game.chamber.gates[0]
+	check(gate._frame_mesh.mesh is ArrayMesh and gate._panel_mesh.material_override == gate._panel_mat and gate._mesh.mesh is ArrayMesh, "게이트 노드: 금속 프레임·에너지 필드·발광 트림 3겹 모델")
+	check(gate._col.shape is BoxShape3D and (gate._col.shape as BoxShape3D).size.is_equal_approx(gate.gate_size), "게이트 충돌 박스 = gate_size 물리 계약 유지")
+	check(gate._mat.emission.is_equal_approx(Color("#ff6b7a")) and float(gate._panel_mat.get_shader_parameter("open_glow")) < 0.01, "게이트 닫힘: 붉은 경고색 · open_glow 0")
+	gate.set_plate_active("p1", true)
+	await process_frame
+	check(gate.is_open and gate._mat.emission.is_equal_approx(Color("#38e0a0")) and absf(float(gate._panel_mat.get_shader_parameter("open_glow")) - 1.0) < 0.01 and gate._light.light_color.is_equal_approx(Color("#38e0a0")), "게이트 열림: 민트색 전환 + 에너지 필드 open_glow 1 + 상태 광원")
+	gate.set_plate_active("p1", false)
+	await process_frame
+	check(not gate.is_open and gate._mat.emission.is_equal_approx(Color("#ff6b7a")), "게이트 재잠금 → 붉은색 복귀")
+
+	# 출구 아치
+	var ex: ExitTrigger = game.chamber.exit_node
+	check(ex._frame_mesh.mesh is ArrayMesh and ex._trim_mesh.mesh is ArrayMesh and ex._membrane_mat is ShaderMaterial and ex._glow_mat != null, "출구 노드: 아치 메탈 링·발광 트림·에너지 막 셰이더·플랫폼 모델")
+	check(ex.EXIT_BOX_SIZE.is_equal_approx(Vector3(2.2, 2.8, 2.2)), "출구 판정 박스 2.2×2.8×2.2 계약 유지")
+	ex.set_locked(true)
+	check(ex._glow_mat.emission.is_equal_approx(Color("#ff6b7a")) and float(ex._membrane_mat.get_shader_parameter("energy")) < 0.5, "출구 잠김: 붉은 링·에너지 막 약화")
+	ex.set_locked(false)
+	check(ex._glow_mat.emission.is_equal_approx(Color("#38e0a0")) and float(ex._membrane_mat.get_shader_parameter("energy")) > 0.8, "출구 열림: 민트 링·에너지 막 정상")
+
+	# 압력 발판
+	var plate: PressurePlate = game.chamber.plates[0]
+	check(plate._base_mesh.mesh is ArrayMesh and plate._pad_mesh.mesh is ArrayMesh and plate._pad_glow_mat is ShaderMaterial, "압력 발판: 베벨 베이스·패드·발광 오버레이 모델")
+	var base_body: StaticBody3D = plate.get_node_or_null("PlateBase")
+	var plate_col: CollisionShape3D = base_body.get_node_or_null("PlateBase/PlateBaseCol") if base_body != null and base_body.get_node_or_null("PlateBaseCol") != null else null
+	var col_box: BoxShape3D = null
+	if base_body != null:
+		for ch in base_body.get_children():
+			if ch is CollisionShape3D:
+				col_box = ch.shape as BoxShape3D
+	check(col_box != null and col_box.size.is_equal_approx(Vector3(plate.plate_size.x + 0.25, 0.12, plate.plate_size.y + 0.25)), "발판 충돌 박스 크기 계약 유지")
+	check(absf(plate._pad_mesh.position.y - 0.14) < 0.001 and plate._pad_glow_mat.get_shader_parameter("pad_color").is_equal_approx(Color("#ff6b7a")), "발판 대기: 패드 원위치 0.14 · 붉은 발광")
+	plate.is_active = true
+	plate.current_mass = 10.0
+	plate._refresh_visuals()
+	check(absf(plate._pad_mesh.position.y - 0.09) < 0.001 and plate._pad_glow_mat.get_shader_parameter("pad_color").is_equal_approx(Color("#38e0a0")) and absf(float(plate._pad_glow_mat.get_shader_parameter("active")) - 1.0) < 0.01, "발판 활성: 패드 눌림 0.09 · 민트 발광 · active 1")
+	plate.reset_plate()
+	check(absf(plate._pad_mesh.position.y - 0.14) < 0.001 and plate.current_mass == 0.0, "발판 리셋: 패드 복귀·질량 0")
+
+	# 중형(10kg) 큐브
+	var cube: GrabbableCube = game.chamber.cubes[0]
+	check(cube._mass_style() == "medium" and cube._visual_root != null and cube._mesh_inst.mesh is ArrayMesh and cube._trim_inst.mesh is ArrayMesh and cube._glow_inst.mesh is ArrayMesh, "10kg 실험 큐브: 중형 산업 크레이트 모델(본체·트림·발광)")
+	check(cube._mesh_inst.get_parent() == cube._visual_root and cube._trim_inst.get_parent() == cube._visual_root and cube.get_node_or_null("CubeInfoLabel") == null, "기물 시각 메시가 _visual_root 아래로 정리 · 상시 라벨 없음")
+	var ccol: BoxShape3D = cube._col_shape.shape
+	check(ccol.size.is_equal_approx(Vector3.ONE * 0.85 * cube.cube_scale) and absf(cube.mass - 10.0) < 0.001, " 큐브 충돌 크기 0.85m×배율 · 질량 10kg 계약 유지")
+	var mesh_ref: Mesh = cube._mesh_inst.mesh
+	cube.set_cube_scale(0.5)
+	check(cube._mesh_inst.mesh == mesh_ref and absf(cube._visual_root.scale.x - 0.5) < 0.001 and absf((cube._col_shape.shape as BoxShape3D).size.x - 0.425) < 0.001 and absf(cube.mass - 10.0) < 0.001, "배율 0.5x: 메시 재생성 없이 _visual_root 스케일만 0.5 · 충돌 0.425m · 질량 불변")
+	cube.set_cube_scale(1.0)
+
+	# 경량 3종 (인벤토리 아이템) + 중량 50kg
+	var light_cube: GrabbableCube = game.chamber.spawn_dynamic_prop({
+		"id": "t130_light_cube", "name": "청록 경량 블록", "shape": "cube", "mass": 0.25,
+		"original_scale": 0.35, "scale": 0.35, "color": "#3ec8ff", "origin_kind": "inventory_item",
+		"pos": Vector3(0.0, 0.5, 3.0),
+	})
+	var light_sphere: GrabbableCube = game.chamber.spawn_dynamic_prop({
+		"id": "t130_light_orb", "name": "주황 경량 구", "shape": "sphere", "mass": 0.20,
+		"original_scale": 0.35, "scale": 0.35, "color": "#ff9a3c", "origin_kind": "inventory_item",
+		"pos": Vector3(0.6, 0.5, 3.0),
+	})
+	var heavy_cube: GrabbableCube = game.chamber.spawn_dynamic_prop({
+		"id": "t130_heavy", "name": "철제 중량 블록", "shape": "cube", "mass": 50.0,
+		"original_scale": 1.0, "scale": 1.0, "color": "#ff6b7a", "origin_kind": "heavy_prop",
+		"pos": Vector3(-0.7, 0.5, 3.0),
+	})
+	await process_frame
+	check(light_cube._mass_style() == "light" and light_sphere._mass_style() == "light" and heavy_cube._mass_style() == "heavy" and cube._mass_style() == "medium", "무게 등급 매핑: 0.20~0.25kg→light · 10kg→medium · 50kg heavy_prop→heavy")
+	check(light_cube._mat.metallic < 0.2 and light_cube._mat.albedo_color.get_luminance() > 0.55 and heavy_cube._mat.metallic > 0.8 and cube._mat.metallic > 0.4, "가벼운 것=밝은 플라스틱(금속<0.2) · 중량=금속(금속>0.8) 재질 구분")
+	check(light_sphere._mesh_inst.mesh is SphereMesh and light_sphere._trim_inst.mesh is ArrayMesh and light_sphere._glow_inst.mesh is ArrayMesh, "구형 아이템: 구 메시 본체 + 오브 벨트/링 트림 + 발광 메시")
+	var sph_col: SphereShape3D = light_sphere._col_shape.shape
+	check(absf(sph_col.radius - 0.85 * 0.35 * 0.5) < 0.001 and absf(light_sphere.mass - 0.20) < 0.001, "경량 구 충돌 반지름 0.14875m · 질량 0.20kg 계약 유지")
+	var heavy_glow: Color = heavy_cube._glow_mat.emission
+	var light_glow: Color = light_cube._glow_mat.emission
+	check(heavy_glow.r > heavy_glow.b and light_glow.b > light_glow.r, "무게 구분 발광색: 중량=붉은 코어 · 경량=시안 액센트", "heavy=%s light=%s" % [heavy_glow, light_glow])
+	# 무게가 바뀌어도(재설정 없음) 스타일은 base_mass 기준 — 질량 계약 불변 확인
+	check(absf(heavy_cube.mass - 50.0) < 0.001 and absf(light_cube.mass - 0.25) < 0.001 and heavy_cube.can_grab() == false, "무게·집기 가능 계약 유지(50kg 집기 불가 · 0.25kg 가능)")
+	game.portal_mgr.clear_all()

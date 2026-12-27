@@ -34,6 +34,9 @@ var pitch: float = 0.0
 var roll_offset: float = 0.0
 var recoil_pitch: float = 0.0
 var gravity_dir: Vector3 = Vector3.DOWN
+## v1.3.0: 청출어람 위상 제어 — 통과 직후 카메라 가속(FOV kick)·롤 피드백
+var base_fov: float = 75.0
+var phase_kick: float = 0.0
 
 var mouse_sensitivity: float = 0.25
 var touch_sensitivity: float = 0.35
@@ -108,8 +111,19 @@ func trigger_fire_recoil(kick_deg := 2.2) -> void:
 
 
 func set_camera_fov(fov_deg: float) -> void:
+	base_fov = clampf(fov_deg, 60.0, 120.0)
 	if camera != null:
-		camera.fov = clampf(fov_deg, 60.0, 120.0)
+		camera.fov = base_fov + phase_kick * 9.0
+
+
+## v1.3.0: 청출어람 위상 제어 스킬 — 포탈 통과 직후 카메라 가속감(FOV)과 부드러운 롤을 보여 준다.
+func apply_phase_kick(strength := 1.0, roll_sign := 1.0) -> void:
+	var k := clampf(strength, 0.0, 1.5)
+	phase_kick = maxf(phase_kick, k)
+	roll_offset = clampf(roll_offset + 0.10 * roll_sign * k, -0.35, 0.35)
+	if camera != null:
+		camera.fov = base_fov + phase_kick * 9.0
+	_apply_camera_rotation()
 
 
 func set_noclip(enabled: bool) -> void:
@@ -125,6 +139,9 @@ func reset_at(spawn_pos: Vector3, spawn_yaw_deg: float = 0.0, start_scale: float
 	gravity_dir = Vector3.DOWN
 	roll_offset = 0.0
 	recoil_pitch = 0.0
+	phase_kick = 0.0
+	if camera != null:
+		camera.fov = base_fov
 	is_crouching = false
 	_want_crouch = false
 	is_sprinting = false
@@ -282,6 +299,10 @@ func _physics_process(delta: float) -> void:
 		roll_offset = move_toward(roll_offset, 0.0, delta * 6.0)
 		recoil_pitch = move_toward(recoil_pitch, 0.0, delta * 14.0)
 		_apply_camera_rotation()
+	if phase_kick > 0.001:
+		phase_kick = move_toward(phase_kick, 0.0, delta * 2.6)
+		if camera != null:
+			camera.fov = base_fov + phase_kick * 9.0
 	if gravity_dir.distance_to(Vector3.DOWN) > 0.001:
 		gravity_dir = gravity_dir.lerp(Vector3.DOWN, minf(1.0, delta * 8.0)).normalized()
 
