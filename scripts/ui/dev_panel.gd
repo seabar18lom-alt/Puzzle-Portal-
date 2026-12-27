@@ -285,8 +285,8 @@ func _build_interact_tab() -> void:
 
 
 func _build_portal_tab() -> void:
-	_add_hdr("파랑 / 주황 포탈 배율 제어 및 초기화")
-	for pair in [[0, "파랑 포탈", UiThemeRef.CYAN], [1, "주황 포탈", UiThemeRef.ORANGE]]:
+	_add_hdr("포탈 배율 제어(색 통일 · 슬롯 A/B) 및 일괄 초기화")
+	for pair in [[0, "포탈 A", UiThemeRef.CYAN], [1, "포탈 B", UiThemeRef.CYAN]]:
 		var col_i: int = pair[0]
 		var hb := HBoxContainer.new()
 		hb.add_theme_constant_override("separation", 6)

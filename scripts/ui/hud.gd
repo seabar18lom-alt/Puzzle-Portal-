@@ -1,6 +1,6 @@
 class_name HudView
 extends Control
-## 1인칭 3D 플레이 HUD (v1.1.1):
+## 1인칭 3D 플레이 HUD (v1.1.2):
 ## - 상단 정보 바 (스테이지, 몸집·무게 불변 표시, 발사 배율, 연결 비율, 타이머, 렌더/LOD 상태)
 ## - 중앙 동적 크로스헤어 + 발사 플래시 (손·총 뷰모델 없음)
 ## - E 포탈 설치 스킬 HUD (0.3초 연출 + 배율 막대 슬라이더 0.5x~2.0x + 색/배율/가로×세로/설치 가능 사유)
@@ -20,8 +20,7 @@ signal skill_tree_closed()
 class CrosshairDraw:
 	extends Control
 	var aim_state: String = "neutral"
-	var blue_active: bool = false
-	var orange_active: bool = false
+	var portal_count: int = 0
 	var flash_alpha: float = 0.0
 	var flash_color: Color = Color("#3ec8ff")
 
@@ -39,10 +38,14 @@ class CrosshairDraw:
 			draw_arc(c, 22.0 + (1.0 - flash_alpha) * 10.0, 0.0, TAU, 24, Color(flash_color.r, flash_color.g, flash_color.b, flash_alpha), 3.0)
 
 		draw_circle(c, 3.0, ring_col)
-		var b_col := UiThemeRef.CYAN if blue_active else ring_col * Color(1, 1, 1, 0.45)
-		draw_arc(c, 15.0, PI * 0.6, PI * 1.4, 18, b_col, 2.8 if blue_active else 1.8)
-		var o_col := UiThemeRef.ORANGE if orange_active else ring_col * Color(1, 1, 1, 0.45)
-		draw_arc(c, 15.0, -PI * 0.4, PI * 0.4, 18, o_col, 2.8 if orange_active else 1.8)
+		# v1.1.2: 색 구분 제거 — 활성 포탈 수(0/1/2)만큼 같은 시안색 고리 호를 굵게 표시
+		var arc_col := UiThemeRef.CYAN if portal_count > 0 else ring_col * Color(1, 1, 1, 0.45)
+		if portal_count >= 2:
+			draw_arc(c, 15.0, 0.0, TAU, 28, arc_col, 2.8)
+		elif portal_count == 1:
+			draw_arc(c, 15.0, PI * 0.55, PI * 1.45, 18, arc_col, 2.8)
+		else:
+			draw_arc(c, 15.0, 0.0, TAU, 28, arc_col, 1.8)
 		if aim_state == "invalid":
 			draw_line(c + Vector2(-5, -5), c + Vector2(5, 5), UiThemeRef.RED, 1.8)
 			draw_line(c + Vector2(5, -5), c + Vector2(-5, 5), UiThemeRef.RED, 1.8)
@@ -69,6 +72,7 @@ class SilhouetteRatioBar:
 
 var stage_label: Label
 var scale_label: Label
+var portal_count_label: Label
 var emitter_label: Label
 var ratio_label: Label
 var timer_label: Label
@@ -148,6 +152,9 @@ func _build_ui() -> void:
 	scale_label = _make_label("몸집 1.00x (70kg 불변)", UiThemeRef.MINT, 14, true)
 	hbox.add_child(scale_label)
 
+	portal_count_label = _make_label("포탈 0/2", UiThemeRef.DIM, 14, true)
+	hbox.add_child(portal_count_label)
+
 	emitter_label = _make_label("발사 1.00x", Color("#ffd166"), 14, true)
 	hbox.add_child(emitter_label)
 
@@ -197,7 +204,7 @@ func _build_ui() -> void:
 	var pvb := VBoxContainer.new()
 	pvb.add_theme_constant_override("separation", 4)
 	placement_panel.add_child(pvb)
-	placement_info_label = _make_label("파랑 포탈 · 1.00x (1.45m×2.25m)", UiThemeRef.CYAN, 13, true)
+	placement_info_label = _make_label("포탈 · 1.00x (1.45m×2.25m)", UiThemeRef.CYAN, 13, true)
 	placement_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pvb.add_child(placement_info_label)
 	placement_bar = ProgressBar.new()
@@ -449,7 +456,7 @@ func update_placement_hud(active: bool, color_name: String, p_scale: float, vali
 	var dim := PortalMathRef.portal_dimensions(p_scale)
 	var status := "✓ 설치 가능 (손 떼기/좌클릭 확정)" if valid else ("✗ 불가: " + reason)
 	var charge_txt := (" [준비 %.0f%%]" % (charge_pct * 100.0)) if charge_pct < 0.99 else ""
-	placement_info_label.text = "%s 포탈 · %.2fx (%.2fm×%.2fm)%s\n%s" % [color_name, p_scale, dim.x, dim.y, charge_txt, status]
+	placement_info_label.text = "%s · %.2fx (%.2fm×%.2fm)%s\n%s" % [color_name, p_scale, dim.x, dim.y, charge_txt, status]
 	placement_info_label.add_theme_color_override("font_color", UiThemeRef.MINT if valid else UiThemeRef.RED)
 	placement_bar.value = clampf(p_scale, 0.5, 2.0)
 
@@ -508,9 +515,17 @@ func set_player_scale(scale_val: float, mass_val: float) -> void:
 func set_portal_info(selected_scale: float, ratio_text: String, blue_on: bool, orange_on: bool, render_mode: String) -> void:
 	emitter_label.text = "발사 %.2fx" % selected_scale
 	ratio_label.text = "비율: " + ratio_text
-	crosshair.blue_active = blue_on
-	crosshair.orange_active = orange_on
+	var count := (1 if blue_on else 0) + (1 if orange_on else 0)
+	crosshair.portal_count = count
 	crosshair.queue_redraw()
+	# v1.1.2: 활성 포탈 수 0/2 · 1/2 · 2/2 표시 (색 통일)
+	portal_count_label.text = "포탈 %d/2" % count
+	if count >= 2:
+		portal_count_label.add_theme_color_override("font_color", UiThemeRef.MINT)
+	elif count == 1:
+		portal_count_label.add_theme_color_override("font_color", UiThemeRef.CYAN)
+	else:
+		portal_count_label.add_theme_color_override("font_color", UiThemeRef.DIM)
 	if render_mode == "subviewport":
 		render_mode_label.text = "포탈: SubViewport(LOD)"
 		render_mode_label.add_theme_color_override("font_color", UiThemeRef.MINT)

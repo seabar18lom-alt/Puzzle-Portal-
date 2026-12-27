@@ -38,7 +38,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.1.1 (1인칭 3D + 창작모드 + 크래시로거/개발자모드/LOD/무게불변) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.1.2 (포탈 색 통일 · 기본 포탈 가능 · 큐브 밑 바닥 · 바닥 포탈 진입 · 조준 Q 회수) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -59,6 +59,7 @@ func _run_all() -> void:
 	await _test_portal_lod_recursion_and_scale_vision()
 	await _test_controls_skills_and_expanded_settings()
 	await _test_mass_invariance_recovery_heavy_portal_and_rolling()
+	await _test_v112_play_feedback_five()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -84,6 +85,66 @@ func section(title: String) -> void:
 func _fresh_file(user_path: String) -> void:
 	if FileAccess.file_exists(user_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(user_path))
+
+
+func _find_wall_surface(chamber: ChamberBuilder, normal: Vector3) -> StaticBody3D:
+	var n := normal.normalized()
+	var best: StaticBody3D = null
+	var best_score := -1.0
+	for sb in chamber.portal_surfaces:
+		if not is_instance_valid(sb):
+			continue
+		if str(sb.get_meta("kind", "")) != "wall":
+			continue
+		var sz: Vector3 = sb.get_meta("surface_size", Vector3.ZERO)
+		var local_n := sb.global_transform.basis.transposed() * n
+		var axis := 0
+		if absf(local_n.y) > maxf(absf(local_n.x), absf(local_n.z)):
+			axis = 1
+		elif absf(local_n.z) > absf(local_n.x):
+			axis = 2
+		var thin: float = sz[axis]
+		var o1: float = sz[(axis + 1) % 3]
+		var o2: float = sz[(axis + 2) % 3]
+		if thin > minf(o1, o2) * 0.5:
+			continue
+		if sb.global_position.dot(n) >= 0.0:
+			continue
+		var score := o1 * o2
+		if score > best_score:
+			best_score = score
+			best = sb
+	return best
+
+
+func _face_hit(sb: StaticBody3D, normal: Vector3) -> Dictionary:
+	var sz: Vector3 = sb.get_meta("surface_size", Vector3.ZERO)
+	var n := normal.normalized()
+	var local_n := sb.global_transform.basis.transposed() * n
+	var half := (absf(local_n.x) * sz.x + absf(local_n.y) * sz.y + absf(local_n.z) * sz.z) * 0.5
+	return {"collider": sb, "position": sb.global_position + n * half, "normal": n}
+
+
+func _find_floor_block(chamber: ChamberBuilder) -> StaticBody3D:
+	var best: StaticBody3D = null
+	var best_area := -1.0
+	for sb in chamber.solid_blocks:
+		if str(sb.get_meta("kind", "")) != "floor":
+			continue
+		var sz: Vector3 = sb.get_meta("surface_size", Vector3.ZERO)
+		var score := sz.x * sz.z
+		if score > best_area:
+			best_area = score
+			best = sb
+	return best
+
+
+func _aim_player_at(game: Node, target: Vector3) -> void:
+	var eye: Vector3 = game.player.global_position + Vector3(0.0, game.player.head_pivot.position.y, 0.0)
+	var d := (target - eye).normalized()
+	game.player.yaw = atan2(-d.x, -d.z)
+	game.player.pitch = asin(clampf(d.y, -0.999, 0.999))
+	game.player._apply_camera_rotation()
 
 
 func _spawn(node: Node) -> Node:
@@ -266,23 +327,26 @@ func _test_live_3d_portal_placement_and_teleport() -> void:
 	player.reset_at(Vector3(0, 0.05, 6.0), 0.0, 1.0)
 	await process_frame
 
-	# 비포탈 표면 거부 확인
+	# 비포탈 표면 거부 확인 (유리 차단면: 스테이지 2의 유리 격벽. 일반 벽·바닥은 모두 portalable)
+	var glass_chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	glass_chamber.build_stage(LevelCatalogRef.get_stage(2), false)
 	var non_portal_block: StaticBody3D = null
-	for sb in chamber.solid_blocks:
-		if not bool(sb.get_meta("portalable", false)):
+	for sb in glass_chamber.solid_blocks:
+		if str(sb.get_meta("kind", "")) == "glass":
 			non_portal_block = sb
 			break
-	check(non_portal_block != null, "테스트룸에 비포탈 표면 존재")
+	check(non_portal_block != null and not bool(non_portal_block.get_meta("portalable", true)), "테스트룸에 비포탈 표면(유리) 존재")
 	var bad_hit := {"collider": non_portal_block, "position": non_portal_block.global_position, "normal": Vector3(0, 0, 1)}
 	var rej := pm.try_place_from_hit(bad_hit, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
-	check(not bool(rej["valid"]), "비포탈 표면에 포탈 설치 거부")
+	check(not bool(rej["valid"]), "비포탈 표면(유리)에 포탈 설치 거부")
 
-	# 좌/우 포탈 패널에 파랑(1.0x) + 주황(0.5x) 배치
+	# 좌/우 벽면에 포탈(슬롯 A 1.0x + 슬롯 B 0.5x) 배치
 	check(chamber.portal_surfaces.size() >= 2, "스테이지 4에 포탈 가능 패널 2개 이상 존재")
-	var surf_l: StaticBody3D = chamber.portal_surfaces[0]
-	var surf_r: StaticBody3D = chamber.portal_surfaces[1]
-	var hit_b := {"collider": surf_l, "position": surf_l.global_position + Vector3(0.15, 0.0, 0.0), "normal": Vector3(1, 0, 0)}
-	var hit_o := {"collider": surf_r, "position": surf_r.global_position - Vector3(0.15, 0.0, 0.0), "normal": Vector3(-1, 0, 0)}
+	var surf_l: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	check(surf_l != null and surf_r != null, "스테이지 4 좌/우 벽 포탈 표면 탐색")
+	var hit_b := _face_hit(surf_l, Vector3(1, 0, 0))
+	var hit_o := _face_hit(surf_r, Vector3(-1, 0, 0))
 	var ok_b := pm.try_place_from_hit(hit_b, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
 	var ok_o := pm.try_place_from_hit(hit_o, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
 	check(bool(ok_b["valid"]) and bool(ok_o["valid"]), "파랑(1.0x) + 주황(0.5x) 포탈 설치 성공")
@@ -323,10 +387,10 @@ func _test_cube_scale_plate_gate_chain() -> void:
 	plate._on_body_exited(light_prop)
 
 	# 포탈 1.0x → 0.5x 축소 통과해도 50kg 중량 기물은 무게 불변(50kg) 유지
-	var s0: StaticBody3D = chamber.portal_surfaces[0]
-	var s1: StaticBody3D = chamber.portal_surfaces[1]
-	pm.try_place_from_hit({"collider": s0, "position": s0.global_position + Vector3(0.15, 0, 0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
-	pm.try_place_from_hit({"collider": s1, "position": s1.global_position - Vector3(0.15, 0, 0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	var s0: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var s1: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	pm.try_place_from_hit(_face_hit(s0, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(_face_hit(s1, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
 	var tp_ok := pm.blue_portal.teleport_body_now(cube)
 	check(tp_ok and absf(cube.cube_scale - 0.5) < 0.01, "중량 기물 포탈 통과 후 0.5x 축소")
 	check(absf(cube.mass - 50.0) < 0.1, "축소 후에도 무게 불변 50kg 유지", "got=%.1f" % cube.mass)
@@ -1049,6 +1113,10 @@ func _test_portal_lod_recursion_and_scale_vision() -> void:
 func _test_controls_skills_and_expanded_settings() -> void:
 	section("19. 뷰모델 제거 · E/Q/F/C/Shift/Tab/X 스킬트리 · 확장 설정 저장/복원")
 
+	# 이전 테스트들이 남긴 3D 월드가 레이캐스트를 가리지 않도록 정리한다(v1.1.2 Q 조준 회수 검증).
+	_cleanup()
+	await process_frame
+
 	var sp := "user://t_v111_ctrl_settings.cfg"
 	var rp := "user://t_v111_ctrl_records.cfg"
 	_fresh_file(sp)
@@ -1073,13 +1141,17 @@ func _test_controls_skills_and_expanded_settings() -> void:
 	game.cancel_portal_skill()
 	check(not game.portal_skill_active and not game.hud.placement_panel.visible, "우클릭/Esc 취소 시 포탈 설치 준비 종료")
 
-	# 3. Q 포탈 회수 스킬 (없을 때 거부 → 설치 후 안전 회수)
+	# 3. Q 포탈 회수 스킬 (없을 때 거부 → 바라보는 포탈만 안전 회수)
 	var empty_q: Dictionary = game.trigger_portal_recall()
 	check(not bool(empty_q["ok"]), "설치된 포탈 없을 때 Q 회수 안전 거절")
-	var s0: StaticBody3D = game.chamber.portal_surfaces[0]
-	game.portal_mgr.try_place_from_hit({"collider": s0, "position": s0.global_position + Vector3(0.15, 0, 0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var s0: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(s0, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var not_aimed_q: Dictionary = game.trigger_portal_recall()
+	check(not bool(not_aimed_q["ok"]) and game.portal_mgr.blue_portal.is_placed, "포탈을 안 바라보고 누른 Q는 아무것도 지우지 않음")
+	_aim_player_at(game, game.portal_mgr.blue_portal.global_position)
+	await process_frame
 	var ok_q: Dictionary = game.trigger_portal_recall()
-	check(bool(ok_q["ok"]) and not game.portal_mgr.blue_portal.is_placed, "Q 포탈 회수 스킬로 설치된 포탈 안전 회수")
+	check(bool(ok_q["ok"]) and not game.portal_mgr.blue_portal.is_placed, "Q 포탈 회수 스킬로 바라보는 포탈 안전 회수")
 
 	# 4. C 앉기/웅크리기 + 천장 막힘 시 일어나기 보류
 	var stand_h: float = game.player.get_current_height()
@@ -1180,10 +1252,10 @@ func _test_mass_invariance_recovery_heavy_portal_and_rolling() -> void:
 	await process_frame
 	check(absf(inv_prop.mass - 0.25) < 0.001 and inv_prop.can_grab() and inv_prop.can_recover_to_inventory(), "경량 인벤토리 아이템(0.25kg) 초기 회수·집기 가능")
 
-	var s0: StaticBody3D = chamber.portal_surfaces[0]
-	var s1: StaticBody3D = chamber.portal_surfaces[1]
-	pm.try_place_from_hit({"collider": s0, "position": s0.global_position + Vector3(0.15, 0, 0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
-	pm.try_place_from_hit({"collider": s1, "position": s1.global_position - Vector3(0.15, 0, 0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 2.0)
+	var s0: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var s1: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	pm.try_place_from_hit(_face_hit(s0, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	pm.try_place_from_hit(_face_hit(s1, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 2.0)
 
 	# 던진 작은 사물이 포탈 통과 → 커진 채 날아가며 무게는 0.25kg 불변
 	inv_prop.apply_throw(Vector3(-9.0, 1.0, 0.0))
@@ -1241,6 +1313,290 @@ func _test_mass_invariance_recovery_heavy_portal_and_rolling() -> void:
 	var box_dist: float = test_box.global_position.x
 	var ball_dist: float = test_ball.global_position.x
 	check(ball_dist > box_dist * 1.45, "동일 투척 시 공(구 %.2fm)이 상자(큐브 %.2fm)보다 훨씬 멀리 굴러감" % [ball_dist, box_dist], "ball=%.2f box=%.2f" % [ball_dist, box_dist])
+
+
+# ── 21. v1.1.2 플레이 피드백 5종 ────────────────────────────────────────
+
+func _test_v112_play_feedback_five() -> void:
+	section("21. v1.1.2 플레이 피드백 5종 (기본 포탈 가능 · 큐브 밑 바닥 · 바닥 포탈 진입 · 색 통일 · 조준 Q 회수)")
+	_cleanup()
+	await process_frame
+	await _test_v112_default_portalable_surfaces()
+	await _test_v112_portal_under_heavy_cube()
+	await _test_v112_floor_portal_entry()
+	await _test_v112_unified_color_and_slots()
+	await _test_v112_aimed_q_withdraw()
+
+
+func _test_v112_default_portalable_surfaces() -> void:
+	print("  [21-1] 대부분 벽·바닥·천장·플랫폼 portalable 기본값")
+	_cleanup()
+	await process_frame
+	var stages := LevelCatalogRef.all_stages()
+	var total_blocks := 0
+	var portalable_blocks := 0
+	var glass_blocks := 0
+	var glass_portalable := 0
+	var unexpected_blocked := 0
+	for s in stages:
+		var has_floor := false
+		for b in s.get("blocks", []):
+			var kind := str(b.get("kind", "wall"))
+			var pa := bool(b.get("portalable", false))
+			total_blocks += 1
+			if pa:
+				portalable_blocks += 1
+			if kind == "glass":
+				glass_blocks += 1
+				if pa:
+					glass_portalable += 1
+			elif not pa:
+				unexpected_blocked += 1
+			if kind == "floor" and pa:
+				has_floor = true
+		check(has_floor, "스테이지 %02d 바닥에 포탈 설치 가능" % int(s["id"]))
+	check(unexpected_blocked == 0, "유리 외 portalable=false 블록 없음", "unexpected=%d" % unexpected_blocked)
+	check(glass_blocks == 2 and glass_portalable == 0, "유리 블록은 명시적으로 차단(스테이지 2·10)", "glass=%d portalable=%d" % [glass_blocks, glass_portalable])
+	check(portalable_blocks == total_blocks - glass_blocks, "모든 일반 블록 portalable", "portalable=%d/%d" % [portalable_blocks, total_blocks])
+
+	# 보안 게이트(문)는 여전히 차단
+	var gate_chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	gate_chamber.build_stage(LevelCatalogRef.get_stage(3), false)
+	await process_frame
+	var gate_body: StaticBody3D = gate_chamber.gates[0].get_node("GateColliderBody")
+	check(gate_body != null and not bool(gate_body.get_meta("portalable", true)), "보안 게이트(문)는 portalable=false 유지")
+	_cleanup()
+	await process_frame
+
+	# 실제 게임(스테이지 2): 유리 너머 벽을 조준해 포탈 설치 가능 + HUD 활성 수 표시 0/2→1/2→2/2
+	var sp := "user://t_v112_surf_settings.cfg"
+	var rp := "user://t_v112_surf_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	await process_frame
+	game.start_stage(2)
+	await physics_frame
+	check(game.hud.portal_count_label.text == "포탈 0/2", "HUD 활성 포탈 수 초기 0/2", game.hud.portal_count_label.text)
+	# 유리 격벽(z=0) 너머 정면 벽 패널(z=-8.7)을 조준
+	game.player.reset_at(Vector3(0.0, 0.05, 6.5), 0.0, 1.0)
+	await physics_frame
+	_aim_player_at(game, Vector3(0.0, 2.4, -8.7))
+	await process_frame
+	var glass_aim: Dictionary = game.player.cast_portal_aim_hit()
+	check(not glass_aim.is_empty() and str((glass_aim["collider"] as Node).get_meta("kind", "")) != "glass" and float(glass_aim.get("distance", 0.0)) > 8.0, "유리를 통과해 그 너머 벽을 조준함")
+	var far_res: Dictionary = game.fire_portal_unified()
+	check(bool(far_res.get("valid", false)), "유리 너머 벽에 포탈 설치 성공", str(far_res.get("reason", "")))
+	check(game.hud.portal_count_label.text == "포탈 1/2", "HUD 활성 포탈 수 1/2", game.hud.portal_count_label.text)
+	# 좌측 벽 패널에도 두 번째 포탈을 설치한다
+	_aim_player_at(game, Vector3(-5.7, 2.4, 4.0))
+	await process_frame
+	var near_res: Dictionary = game.fire_portal_unified()
+	check(bool(near_res.get("valid", false)) and game.portal_mgr.both_active(), "두 번째 포탈 설치로 스테이지 2 연결 활성(2/2)", str(near_res.get("reason", "")))
+	check(int(far_res.get("color", -1)) != int(near_res.get("color", -1)), "통합 설치가 슬롯 A→B 순서로 채워짐")
+	check(game.hud.portal_count_label.text == "포탈 2/2", "HUD 활성 포탈 수 2/2", game.hud.portal_count_label.text)
+
+
+func _test_v112_portal_under_heavy_cube() -> void:
+	print("  [21-2] 무거운 큐브 바로 밑 바닥 포탈 설치 + 낙하/이동")
+	_cleanup()
+	await process_frame
+	var sp := "user://t_v112_cube_settings.cfg"
+	var rp := "user://t_v112_cube_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	await process_frame
+	game.start_stage(6)
+	for _i in 30:
+		await physics_frame
+	var cube: GrabbableCube = game.chamber.cubes[0]
+	check(absf(cube.mass - 50.0) < 0.1, "스테이지 6 중량 기물 50kg 확인")
+	var cube_pos: Vector3 = cube.global_position
+	# 플레이어를 큐브 정면(+Z) 2.2m 뒤에 세우고 큐브 중심을 조준한다
+	game.player.reset_at(Vector3(cube_pos.x, 0.05, cube_pos.z + 2.2), 0.0, 1.0)
+	game.player.velocity = Vector3.ZERO
+	await physics_frame
+	_aim_player_at(game, cube.global_position)
+	await process_frame
+	var aim_hit: Dictionary = game.player.cast_portal_aim_hit()
+	check(not aim_hit.is_empty() and bool(aim_hit.get("snapped_from_cube", false)), "큐브 조준 시 바로 아래 지지 표면으로 포탈 타겟 스냅")
+	var res1: Dictionary = game.fire_portal_unified()
+	check(bool(res1.get("valid", false)), "무거운 큐브 바로 밑 바닥에 포탈 설치 성공", str(res1.get("reason", "")))
+	var placed: PortalNode = game.portal_mgr.blue_portal if int(res1.get("color", 0)) == PortalNodeRef.PortalColor.BLUE else game.portal_mgr.orange_portal
+	var flat_dist := Vector2(placed.global_position.x - cube.global_position.x, placed.global_position.z - cube.global_position.z).length()
+	check(placed.is_placed and placed.global_transform.basis.z.y > 0.9, "설치 포탈이 바닥(법선 +Y)에 놓임")
+	check(flat_dist < 0.3, "포탈 중심이 큐브 바로 아래에 위치", "dist=%.3f" % flat_dist)
+	var floor_collider: Object = aim_hit.get("collider", null)
+	check(floor_collider != null and bool((floor_collider as Node).get_meta("portalable", false)), "포탈이 놓인 바닥이 portalable=true")
+
+	# 시야가 열린 오른쪽 벽에 두 번째 포탈을 설치해 연결 → 큐브가 바닥 포탈로 빨려 들어가 출구로 이동
+	game.player.reset_at(Vector3(cube.global_position.x, 0.05, cube.global_position.z + 3.0), 0.0, 1.0)
+	await physics_frame
+	var right_wall: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	var exit_face: Vector3 = _face_hit(right_wall, Vector3(-1, 0, 0))["position"]
+	_aim_player_at(game, Vector3(exit_face.x, 2.2, cube.global_position.z))
+	await process_frame
+	var res2: Dictionary = game.fire_portal_unified()
+	check(bool(res2.get("valid", false)) and game.portal_mgr.both_active(), "두 번째 포탈 설치로 연결 활성(2/2)", str(res2.get("reason", "")))
+	check(int(res1.get("color", -1)) != int(res2.get("color", -1)), "두 포탈이 서로 다른 슬롯(A/B)에 연결됨")
+	var cube_before: Vector3 = cube.global_position
+	var teleported := false
+	for _i in 40:
+		await physics_frame
+		if cube.global_position.distance_to(cube_before) > 1.5 or game.stage_portal_uses >= 1:
+			teleported = true
+			break
+	check(teleported and game.stage_portal_uses >= 1, "큐브가 바닥 포탈을 통해 출구로 이동(텔레포트)", "before=%s after=%s uses=%d" % [str(cube_before), str(cube.global_position), game.stage_portal_uses])
+
+
+func _test_v112_floor_portal_entry() -> void:
+	print("  [21-3] 바닥 포탈 위에 서 있기(중심 0.9m) · 걸어 들어가기 진입")
+	_cleanup()
+	await process_frame
+	var sp := "user://t_v112_floor_settings.cfg"
+	var rp := "user://t_v112_floor_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	await process_frame
+	game.start_stage(4)
+	await physics_frame
+	var floor_block: StaticBody3D = _find_floor_block(game.chamber)
+	var top_y: float = floor_block.global_position.y + (floor_block.get_meta("surface_size") as Vector3).y * 0.5
+	var entry_pos := Vector3(1.5, top_y, 1.5)
+	var exit_surf: StaticBody3D = _find_wall_surface(game.chamber, Vector3(0, 0, 1))
+	var exit_hit := _face_hit(exit_surf, Vector3(0, 0, 1))
+	var r1: Dictionary = game.portal_mgr.try_place_from_hit({"collider": floor_block, "position": entry_pos, "normal": Vector3.UP}, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r2: Dictionary = game.portal_mgr.try_place_from_hit(exit_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r1.get("valid", false)) and bool(r2.get("valid", false)) and game.portal_mgr.both_active(), "바닥 포탈 + 벽 출구 포탈 설치 성공", "%s / %s" % [str(r1.get("reason", "")), str(r2.get("reason", ""))])
+	var entry_center: Vector3 = game.portal_mgr.blue_portal.global_position
+	var exit_center: Vector3 = game.portal_mgr.orange_portal.global_position
+	# 1) 바닥 포탈 위에 서 있는 상태(몸 중심 높이 0.9m)에서 바로 진입
+	game.player.reset_at(Vector3(entry_center.x, top_y + 0.02, entry_center.z), 0.0, 1.0)
+	game.player.velocity = Vector3.ZERO
+	await physics_frame
+	var center_state: Dictionary = game.player.get_portal_state()
+	check(float(center_state["position"].y) > top_y + 0.8, "플레이어 몸 중심이 바닥 위 0.9m 높이에 있음", "center_y=%.3f" % float(center_state["position"].y))
+	var teleported_stand := false
+	for _i in 20:
+		await physics_frame
+		if game.stage_portal_uses >= 1:
+			teleported_stand = true
+			break
+	check(teleported_stand, "바닥 포탈 위에 서 있기만 해도 텔레포트 진입")
+	check(game.player.global_position.distance_to(Vector3(exit_center.x, game.player.global_position.y, exit_center.z)) < 2.0, "출구 포탈 앞으로 이동", "pos=%s exit=%s" % [str(game.player.global_position), str(exit_center)])
+
+	# 2) 바닥 포탈 밖에서 걸어 들어가도 진입
+	game.portal_mgr.clear_all()
+	await physics_frame
+	game.stage_portal_uses = 0
+	r1 = game.portal_mgr.try_place_from_hit({"collider": floor_block, "position": entry_pos, "normal": Vector3.UP}, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	r2 = game.portal_mgr.try_place_from_hit(exit_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	entry_center = game.portal_mgr.blue_portal.global_position
+	game.player.reset_at(Vector3(entry_center.x, top_y + 0.02, entry_center.z + 3.0), 0.0, 1.0)
+	game.player.velocity = Vector3.ZERO
+	await physics_frame
+	game.player.virtual_move = Vector2(0.0, -1.0)
+	var teleported_walk := false
+	for _i in 120:
+		await physics_frame
+		if game.stage_portal_uses >= 1:
+			teleported_walk = true
+			break
+	game.player.virtual_move = Vector2.ZERO
+	check(teleported_walk, "바닥 포탈로 걸어 들어가면 텔레포트 진입")
+
+
+func _test_v112_unified_color_and_slots() -> void:
+	print("  [21-4] 두 포탈 색 통일 · 통합 설치 슬롯")
+	_cleanup()
+	await process_frame
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+	var c_blue: Color = pm.blue_portal.accent_color()
+	var c_orange: Color = pm.orange_portal.accent_color()
+	check(c_blue.is_equal_approx(c_orange), "두 포탈 강조색 동일", "%s vs %s" % [str(c_blue), str(c_orange)])
+	check(c_blue.is_equal_approx(Color("#3ec8ff")), "통일 강조색 = 선명한 시안 #3ec8ff")
+	check(pm.blue_portal._frame_mat.albedo_color.is_equal_approx(pm.orange_portal._frame_mat.albedo_color) and pm.blue_portal._label_3d.modulate.is_equal_approx(pm.orange_portal._label_3d.modulate), "테두리·배지 색까지 동일")
+	var eval := {"valid": true, "position": Vector3(0, 1, 0), "basis": Basis.IDENTITY}
+	pm.update_ghost_preview(true, eval, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var ghost_a: Color = pm._ghost_mat.albedo_color
+	pm.update_ghost_preview(true, eval, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	var ghost_b: Color = pm._ghost_mat.albedo_color
+	check(ghost_a.is_equal_approx(ghost_b), "고스트 미리보기 색 통일")
+	pm.hide_ghost_preview()
+	check(pm.resolve_unified_slot() == PortalNodeRef.PortalColor.BLUE, "첫 통합 설치는 슬롯 A")
+	pm.blue_portal.place(Vector3(-3, 2, -5), Basis.IDENTITY, 1.0)
+	check(pm.resolve_unified_slot() == PortalNodeRef.PortalColor.ORANGE, "두 번째 통합 설치는 슬롯 B")
+	pm.orange_portal.place(Vector3(3, 2, -5), Basis.IDENTITY, 1.0)
+	pm._last_placed_color = PortalNodeRef.PortalColor.ORANGE
+	check(pm.resolve_unified_slot() == PortalNodeRef.PortalColor.BLUE, "둘 다 차 있으면 더 오래된 슬롯 A를 교체")
+	pm._last_placed_color = PortalNodeRef.PortalColor.BLUE
+	check(pm.resolve_unified_slot() == PortalNodeRef.PortalColor.ORANGE, "다음 설치는 슬롯 B를 교체(교대)")
+	check(pm.active_count() == 2, "활성 포탈 수 2/2")
+	pm.clear_all()
+	check(pm.active_count() == 0, "전체 초기화 후 0/2")
+
+
+func _test_v112_aimed_q_withdraw() -> void:
+	print("  [21-5] Q 조준 회수: 바라보는 포탈만 삭제 · 안 보고 누르면 유지")
+	_cleanup()
+	await process_frame
+	var sp := "user://t_v112_q_settings.cfg"
+	var rp := "user://t_v112_q_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	await process_frame
+	game.start_stage(1)
+	await physics_frame
+	var floor_block: StaticBody3D = _find_floor_block(game.chamber)
+	var top_y: float = floor_block.global_position.y + (floor_block.get_meta("surface_size") as Vector3).y * 0.5
+	var wall: StaticBody3D = _find_wall_surface(game.chamber, Vector3(0, 0, 1))
+	var wall_face: Vector3 = _face_hit(wall, Vector3(0, 0, 1))["position"]
+	var hit_a := {"collider": floor_block, "position": Vector3(1.8, top_y, 2.2), "normal": Vector3.UP}
+	var hit_b := {"collider": wall, "position": Vector3(-2.0, 2.4, wall_face.z), "normal": Vector3(0, 0, 1)}
+	var pa: Dictionary = game.portal_mgr.try_place_from_hit(hit_a, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	var pb: Dictionary = game.portal_mgr.try_place_from_hit(hit_b, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(pa.get("valid", false)) and bool(pb.get("valid", false)) and game.portal_mgr.both_active(), "포탈 A(바닥) · 포탈 B(벽) 설치")
+	game.player.reset_at(Vector3(0.0, 0.05, 5.0), 0.0, 1.0)
+	game.player.velocity = Vector3.ZERO
+	await physics_frame
+	# 1) 바닥 포탈 A를 바라보고 Q → A만 삭제
+	_aim_player_at(game, game.portal_mgr.blue_portal.global_position)
+	await process_frame
+	var q1: Dictionary = game.trigger_portal_recall()
+	check(bool(q1["ok"]) and not game.portal_mgr.blue_portal.is_placed and game.portal_mgr.orange_portal.is_placed, "Q: 바닥 포탈 A를 바라보고 누르면 A만 회수, B 유지")
+	# 2) A를 다시 설치하고 벽 포탈 B를 바라보고 Q → B만 삭제
+	game.portal_mgr.try_place_from_hit(hit_a, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	_aim_player_at(game, game.portal_mgr.orange_portal.global_position)
+	await process_frame
+	var q2: Dictionary = game.trigger_portal_recall()
+	check(bool(q2["ok"]) and not game.portal_mgr.orange_portal.is_placed and game.portal_mgr.blue_portal.is_placed, "Q: 벽 포탈 B를 바라보고 누르면 B만 회수, A 유지")
+	# 3) B를 다시 설치한 뒤 포탈이 없는 벽 모서리를 바라보고 Q → 아무것도 삭제되지 않음
+	game.portal_mgr.try_place_from_hit(hit_b, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(game.portal_mgr.both_active(), "Q 테스트를 위해 A·B 재설치")
+	var fallback: Dictionary = game.portal_mgr.withdraw_portal()
+	check(not bool(fallback["ok"]) and game.portal_mgr.blue_portal.is_placed and game.portal_mgr.orange_portal.is_placed, "withdraw_portal() 기본 호출은 아무것도 지우지 않고 안내 반환(최근 설치 fallback 제거)")
+	_aim_player_at(game, Vector3(4.5, 4.5, wall_face.z))
+	await process_frame
+	var q3: Dictionary = game.trigger_portal_recall()
+	check(not bool(q3["ok"]) and game.portal_mgr.blue_portal.is_placed and game.portal_mgr.orange_portal.is_placed, "Q: 허공/포탈 없는 벽을 바라보고 누르면 아무 포탈도 삭제되지 않음")
+	check(str(q3.get("reason", "")).find("바라보고 Q") >= 0, "Q: 안내 사유 반환", str(q3.get("reason", "")))
+
 
 
 

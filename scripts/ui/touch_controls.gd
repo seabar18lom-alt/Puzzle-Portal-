@@ -1,8 +1,8 @@
 class_name TouchControls
 extends Control
-## 모바일 터치 자동 감지 HUD 조작계 (v1.1.1).
+## 모바일 터치 자동 감지 HUD 조작계 (v1.1.2).
 ## - 좌측 이동 가상 스틱 · 우측 드래그 시점 회전
-## - 파랑/주황 포탈, 크기 전환, Q 회수, F 집기/던지기, C 앉기 토글, Tab 기물 정보, X 스킬 트리, 점프, 리셋, 메뉴
+## - 통일 포탈 설치 버튼(단일 색), 크기 전환, Q 회수(바라보는 포탈만), F 집기/던지기, C 앉기 토글, Tab 기물 정보, X 스킬 트리, 점프, 리셋, 메뉴
 
 const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 
@@ -52,13 +52,9 @@ func _build_buttons() -> void:
 	right_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(right_box)
 
-	var btn_blue := _make_action_button("파랑", Rect2(10, 74, 84, 58), UiThemeRef.CYAN)
-	btn_blue.pressed.connect(func(): emit_signal("fire_blue_pressed"))
-	right_box.add_child(btn_blue)
-
-	var btn_orange := _make_action_button("주황", Rect2(102, 74, 84, 58), UiThemeRef.ORANGE)
-	btn_orange.pressed.connect(func(): emit_signal("fire_orange_pressed"))
-	right_box.add_child(btn_orange)
+	var btn_portal := _make_action_button("포탈", Rect2(10, 74, 168, 58), UiThemeRef.CYAN)
+	btn_portal.pressed.connect(func(): emit_signal("fire_blue_pressed"))
+	right_box.add_child(btn_portal)
 
 	var btn_recall := _make_action_button("회수Q", Rect2(194, 74, 68, 58), UiThemeRef.RED)
 	btn_recall.pressed.connect(func(): emit_signal("recall_pressed"))
@@ -193,7 +189,7 @@ func simulate_look_drag(delta: Vector2) -> void:
 
 func simulate_button(action_name: String) -> bool:
 	match action_name:
-		"blue":
+		"portal", "blue":
 			emit_signal("fire_blue_pressed")
 			return true
 		"orange":

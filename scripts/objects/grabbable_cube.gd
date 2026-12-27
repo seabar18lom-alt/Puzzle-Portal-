@@ -236,6 +236,7 @@ func get_portal_state() -> Dictionary:
 		"forward": -global_transform.basis.z,
 		"up": Vector3.UP,
 		"scale": cube_scale,
+		"height": PortalMathRef.BASE_CUBE_SIZE * cube_scale,
 		"held": is_held,
 	}
 
@@ -243,5 +244,16 @@ func get_portal_state() -> Dictionary:
 func apply_portal_teleport(res: Dictionary) -> void:
 	# 포탈 통과 시 크기만 배율 변환, 무게(mass)는 불변, 투척·낙하 운동 에너지 보존
 	set_cube_scale(float(res.get("scale", cube_scale)))
-	global_position = res.get("position", global_position)
+	var half := PortalMathRef.BASE_CUBE_SIZE * cube_scale * 0.5
+	var out_pos: Vector3 = res.get("position", global_position)
+	var exit_normal: Vector3 = res.get("exit_normal", Vector3.UP)
+	var plane_point: Vector3 = res.get("exit_plane_point", out_pos - exit_normal * 0.55)
+	if exit_normal.y > 0.7:
+		# 바닥 출구: 큐브가 포탈 위에 올라서도록 바닥 기준으로 배치
+		global_position = plane_point + Vector3(0.0, half + 0.06, 0.0)
+	elif exit_normal.y < -0.7:
+		# 천장 출구: 큐브가 천장 포탈 바로 아래에 붙어서 나온다
+		global_position = plane_point - Vector3(0.0, half + 0.06, 0.0)
+	else:
+		global_position = out_pos
 	linear_velocity = res.get("velocity", linear_velocity)

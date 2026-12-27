@@ -28,6 +28,7 @@ var fixed_portals: Array[Dictionary] = []
 var is_editor_mode: bool = false
 
 var _mat_portalable: StandardMaterial3D
+var _mat_portalable_floor: StandardMaterial3D
 var _mat_metal: StandardMaterial3D
 var _mat_floor: StandardMaterial3D
 var _mat_glass: StandardMaterial3D
@@ -47,6 +48,15 @@ func _init_materials() -> void:
 	_mat_portalable.emission_enabled = true
 	_mat_portalable.emission = Color(0.18, 0.30, 0.42)
 	_mat_portalable.emission_energy_multiplier = 0.12
+
+	# v1.1.2: 포탈 가능 바닥은 밝은 청회색(포탈 설치 가능 표면임을 알린다)
+	_mat_portalable_floor = StandardMaterial3D.new()
+	_mat_portalable_floor.albedo_color = Color(0.56, 0.63, 0.74)
+	_mat_portalable_floor.roughness = 0.60
+	_mat_portalable_floor.metallic = 0.08
+	_mat_portalable_floor.emission_enabled = true
+	_mat_portalable_floor.emission = Color(0.18, 0.30, 0.42)
+	_mat_portalable_floor.emission_energy_multiplier = 0.14
 
 	_mat_metal = StandardMaterial3D.new()
 	_mat_metal.albedo_color = Color(0.20, 0.24, 0.31)
@@ -245,6 +255,8 @@ func _create_block(idx: int, b: Dictionary) -> StaticBody3D:
 	mesh.mesh = box_mesh
 	if kind == "glass":
 		mesh.material_override = _mat_glass
+	elif is_portalable and kind == "floor":
+		mesh.material_override = _mat_portalable_floor
 	elif is_portalable:
 		mesh.material_override = _mat_portalable
 	elif kind == "platform":

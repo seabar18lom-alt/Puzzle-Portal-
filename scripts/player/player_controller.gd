@@ -1,6 +1,6 @@
 class_name PlayerController
 extends CharacterBody3D
-## 진정한 1인칭 3D 플레이어 컨트롤러 (CharacterBody3D + Camera3D) — v1.1.1.
+## 진정한 1인칭 3D 플레이어 컨트롤러 (CharacterBody3D + Camera3D) — v1.1.2.
 ## - 손·팔·발사기 뷰모델 제거 (순수 1인칭 시점 + 발사 반동/플래시 피드백)
 ## - 앉기/웅크리기(C, 천장 막힘 시 일어나기 보류), 달리기(Shift, 홀드/토글)
 ## - F 물체 잡기/놓기/던지기 + 원래 크기 인벤토리 회수 + 무거운 기물(heavy_prop) 잡기/밀기 거부
@@ -354,14 +354,96 @@ func cast_aim_ray(max_dist: float = PortalMathRef.MAX_PORTAL_RANGE, mask: int = 
 	var dir := -camera.global_transform.basis.z
 	var to := from + dir * max_dist
 	var query := PhysicsRayQueryParameters3D.create(from, to, mask)
-	var exclude: Array[RID] = [get_rid()]
-	if held_cube != null and is_instance_valid(held_cube) and held_cube is CollisionObject3D:
-		exclude.append((held_cube as CollisionObject3D).get_rid())
-	query.exclude = exclude
+	query.exclude = _aim_exclude_rids()
 	var hit := space.intersect_ray(query)
 	if not hit.is_empty():
 		hit["distance"] = from.distance_to(hit["position"])
 	return hit
+
+
+func _aim_exclude_rids() -> Array[RID]:
+	var exclude: Array[RID] = [get_rid()]
+	if held_cube != null and is_instance_valid(held_cube) and held_cube is CollisionObject3D:
+		exclude.append((held_cube as CollisionObject3D).get_rid())
+	return exclude
+
+
+func _is_glass_collider(col: Object) -> bool:
+	if col == null or not (col is Node):
+		return false
+	var n := col as Node
+	return n.has_meta("kind") and str(n.get_meta("kind")) == "glass"
+
+
+## v1.1.2 포탈 조준용: 유리(투명 장벽)는 통과해 그 뒤의 포탈 가능 표면을 겨냥한다.
+func _cast_surface_ray(from: Vector3, dir: Vector3, max_dist: float, exclude: Array[RID]) -> Dictionary:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return {}
+	var origin := from
+	var travelled := 0.0
+	for _i in 4:
+		var remaining := max_dist - travelled
+		if remaining <= 0.01:
+			return {}
+		var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * remaining, 1)
+		q.exclude = exclude
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			return {}
+		var col: Object = hit.get("collider", null)
+		if _is_glass_collider(col):
+			var step := origin.distance_to(hit["position"]) + 0.04
+			travelled += step
+			origin = from + dir * travelled
+			continue
+		hit["distance"] = from.distance_to(hit["position"])
+		return hit
+	return {}
+
+
+## v1.1.2 포탈 설치 조준: 벽/바닥/천장 레이(유리 통과) + 큐브 조준 시 '큐브 바로 아래 표면'으로 스냅.
+func cast_portal_aim_hit(max_dist: float = PortalMathRef.MAX_PORTAL_RANGE) -> Dictionary:
+	if camera == null or get_world_3d() == null:
+		return {}
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return {}
+	var from := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var exclude := _aim_exclude_rids()
+	var hit := _cast_surface_ray(from, dir, max_dist, exclude)
+
+	# 큐브/기물(레이어 4)을 조준하고 있으면 그 물체 바로 밑의 지지 표면을 포탈 타겟으로 사용한다.
+	var cube_query := PhysicsRayQueryParameters3D.create(from, from + dir * minf(max_dist, 16.0), 4)
+	cube_query.exclude = exclude
+	var cube_hit := space.intersect_ray(cube_query)
+	if cube_hit.is_empty():
+		return hit
+	var cube_col: Object = cube_hit.get("collider", null)
+	if cube_col == null or not (cube_col is Node3D) or not (cube_col as Node).has_method("get_portal_state"):
+		return hit
+	var cube_dist := from.distance_to(cube_hit["position"])
+	if not hit.is_empty() and float(hit.get("distance", 0.0)) < cube_dist - 0.02:
+		return hit
+	var cube := cube_col as Node3D
+	var c_state: Dictionary = cube.get_portal_state()
+	if bool(c_state.get("held", false)):
+		return hit
+	var c_scale := float(c_state.get("scale", 1.0))
+	var c_half := PortalMathRef.BASE_CUBE_SIZE * c_scale * 0.5
+	var down_from := cube.global_position
+	var dq := PhysicsRayQueryParameters3D.create(down_from, down_from + Vector3(0.0, -(c_half + 0.6), 0.0), 1)
+	dq.exclude = [get_rid()]
+	var under := space.intersect_ray(dq)
+	if under.is_empty():
+		return hit
+	var gap := cube.global_position.y - float((under["position"] as Vector3).y) - c_half
+	if gap > 0.35 or gap < -c_half:
+		return hit
+	under["distance"] = from.distance_to(under["position"])
+	under["snapped_from_cube"] = true
+	return under
 
 
 func toggle_grab() -> bool:
@@ -467,6 +549,7 @@ func get_portal_state() -> Dictionary:
 		"forward": fwd,
 		"up": up,
 		"scale": entity_scale,
+		"height": h,
 		"held": false,
 	}
 
@@ -477,8 +560,13 @@ func apply_portal_teleport(res: Dictionary) -> void:
 	var h := get_current_height()
 	var center_pos: Vector3 = res.get("position", global_position)
 	var exit_normal: Vector3 = res.get("exit_normal", Vector3.FORWARD)
+	var plane_point: Vector3 = res.get("exit_plane_point", center_pos - exit_normal * 0.55)
 	if exit_normal.y > 0.7:
-		global_position = center_pos
+		# 바닥 출구: 포탈 바로 위에 발을 딛고 서게 한다.
+		global_position = plane_point + Vector3(0.0, 0.08, 0.0)
+	elif exit_normal.y < -0.7:
+		# 천장 출구: 머리가 천장 포탈에 닿지 않도록 매달린 자세로 내보낸다.
+		global_position = plane_point - Vector3(0.0, h + 0.06, 0.0)
 	else:
 		global_position = center_pos - Vector3(0.0, h * 0.5, 0.0)
 	velocity = res.get("velocity", velocity)

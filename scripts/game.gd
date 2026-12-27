@@ -1,10 +1,11 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.1.1 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.1.2 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## - [v1.1.2] 포탈 색 통일 · 기본 벽/바닥/천장/플랫폼 포탈 가능 · 큐브 밑 바닥 스냅 설치 · 바닥 포탈 진입 · 바라보는 포탈만 Q 회수
 ## - [A] CrashReporter 브레드크럼 · 자동 크래시 복구 팝업 · Android 안전 모드
 ## - [B] F1 개발자 패널 (입력 잠금 · 동적 PALETTE 스폰 · 상호작용 테스트) · F3 디버그 오버레이 · F5 핫리로드
 ## - [C] 포탈 7m 거리 LOD · 재귀 1 제한 · 저FPS 자동 폴백 · 배율 시야 보정
-## - [D/E] E 포탈 설치 스킬(0.3초 준비+배율 드래그) · Q 안전 회수 · F 집기/던지기/원래크기 회수 · C 앉기 · Shift 달리기 · Tab 기물정보 · X 스킬트리 · 1~9 퀵슬롯
+## - [D/E] E 포탈 설치 스킬(0.3초 준비+배율 드래그) · Q 조준 회수 · F 집기/던지기/원래크기 회수 · C 앉기 · Shift 달리기 · Tab 기물정보 · X 스킬트리 · 1~9 퀵슬롯
 
 const SettingsScript = preload("res://scripts/core/game_settings.gd")
 const StoryDialogueRef = preload("res://scripts/core/story_dialogue.gd")
@@ -248,8 +249,8 @@ func _build_ui_nodes() -> void:
 		if state == GameState.PLAYING and not _is_gameplay_input_locked():
 			player.apply_look_delta(d.x, d.y, true)
 	)
-	touch_ui.fire_blue_pressed.connect(func(): fire_portal(PortalNodeRef.PortalColor.BLUE))
-	touch_ui.fire_orange_pressed.connect(func(): fire_portal(PortalNodeRef.PortalColor.ORANGE))
+	touch_ui.fire_blue_pressed.connect(func(): fire_portal_unified())
+	touch_ui.fire_orange_pressed.connect(func(): fire_portal_unified())
 	touch_ui.cycle_size_pressed.connect(func(): cycle_portal_scale(1))
 	touch_ui.recall_pressed.connect(func(): trigger_portal_recall())
 	touch_ui.jump_pressed.connect(func():
@@ -612,7 +613,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.1.1",
+		"app_version": "1.1.2",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
@@ -896,8 +897,8 @@ func _set_state(new_state: int) -> void:
 func begin_portal_skill(color := -1) -> bool:
 	if state != GameState.PLAYING:
 		return false
-	if color >= 0:
-		portal_skill_color = color
+	# v1.1.2: 색 구분 제거 — 다음에 채워질 통합 슬롯(빈 슬롯 우선, 둘 다 차면 더 오래된 슬롯)을 미리 보여준다.
+	portal_skill_color = portal_mgr.resolve_unified_slot() if color < 0 else color
 	portal_skill_active = true
 	portal_skill_charge = 0.0
 	sfx.play("ui")
@@ -917,13 +918,8 @@ func adjust_portal_skill_scale(delta_scale: float) -> float:
 func confirm_portal_skill() -> Dictionary:
 	if not portal_skill_active:
 		return {"valid": false, "reason": "설치 준비 상태 아님"}
-	var col := portal_skill_color
 	cancel_portal_skill()
-	var res := fire_portal(col)
-	if bool(res.get("valid", false)):
-		# 다음 E 시 반대 색상 자동 토글
-		portal_skill_color = PortalNodeRef.PortalColor.ORANGE if col == PortalNodeRef.PortalColor.BLUE else PortalNodeRef.PortalColor.BLUE
-	return res
+	return fire_portal_unified()
 
 
 func cancel_portal_skill() -> void:
@@ -938,17 +934,16 @@ func cancel_portal_skill() -> void:
 func _update_portal_skill_preview() -> void:
 	if not portal_skill_active or player == null or portal_mgr == null:
 		return
-	var hit := player.cast_aim_ray(PortalMathRef.MAX_PORTAL_RANGE, 1)
+	var hit := player.cast_portal_aim_hit()
 	var pref_up := -player.camera.global_transform.basis.z
 	pref_up.y = 0.0
 	if pref_up.length_squared() < 0.01:
 		pref_up = Vector3.FORWARD
-	var eval := portal_mgr.evaluate_hit(hit, pref_up.normalized(), portal_skill_color)
-	portal_mgr.update_ghost_preview(true, eval, portal_skill_color, portal_mgr.selected_scale)
-	var col_txt := "파랑" if portal_skill_color == PortalNodeRef.PortalColor.BLUE else "주황"
+	var eval := portal_mgr.evaluate_unified_hit(hit, pref_up.normalized())
+	portal_mgr.update_ghost_preview(true, eval, portal_mgr.resolve_unified_slot(), portal_mgr.selected_scale)
 	hud.update_placement_hud(
 		true,
-		col_txt,
+		"포탈",
 		portal_mgr.selected_scale,
 		bool(eval.get("valid", false)),
 		str(eval.get("reason", "")),
@@ -956,10 +951,22 @@ func _update_portal_skill_preview() -> void:
 	)
 
 
-# ── Q 포탈 회수 스킬 ────────────────────────────────────────────────────
+# ── Q 포탈 회수 스킬 (v1.1.2: 바라보는 포탈 1개만) ─────────────────────
 
 func trigger_portal_recall(preferred_color := -1) -> Dictionary:
-	var res := portal_mgr.withdraw_portal(preferred_color)
+	var res: Dictionary
+	if preferred_color >= 0:
+		res = portal_mgr.withdraw_portal(preferred_color)
+	else:
+		var origin := player.camera.global_position
+		var dir := -player.camera.global_transform.basis.z
+		var space: PhysicsDirectSpaceState3D = null
+		if player.get_world_3d() != null:
+			space = player.get_world_3d().direct_space_state
+		var exclude: Array[RID] = [player.get_rid()]
+		if player.held_cube != null and is_instance_valid(player.held_cube) and player.held_cube is CollisionObject3D:
+			exclude.append((player.held_cube as CollisionObject3D).get_rid())
+		res = portal_mgr.withdraw_aimed_portal(origin, dir, PortalMathRef.MAX_PORTAL_RANGE, space, exclude)
 	if bool(res["ok"]):
 		sfx.play("erase")
 		var msg := "포탈 회수 완료"
@@ -968,7 +975,7 @@ func trigger_portal_recall(preferred_color := -1) -> Dictionary:
 		hud.show_toast(msg, 2.0)
 	else:
 		sfx.play("ui")
-		hud.show_toast(str(res.get("reason", "회수할 포탈이 없습니다")), 1.8)
+		hud.show_toast(str(res.get("reason", PortalManagerScript.NO_AIM_REASON)), 1.8)
 	_refresh_hud_portals()
 	return res
 
@@ -1053,15 +1060,30 @@ func cycle_portal_scale(step: int) -> float:
 func fire_portal(color: int, desired_scale := -1.0) -> Dictionary:
 	if state != GameState.PLAYING:
 		return {"valid": false, "reason": "플레이 중이 아님"}
-	var hit := player.cast_aim_ray(PortalMathRef.MAX_PORTAL_RANGE, 1)
+	var hit := player.cast_portal_aim_hit()
 	var pref_up := -player.camera.global_transform.basis.z
 	pref_up.y = 0.0
 	if pref_up.length_squared() < 0.01:
 		pref_up = Vector3.FORWARD
 	var res := portal_mgr.try_place_from_hit(hit, pref_up.normalized(), color, desired_scale)
 	if bool(res.get("valid", false)):
-		var col := UiThemeRef.CYAN if color == PortalNodeRef.PortalColor.BLUE else UiThemeRef.ORANGE
-		hud.trigger_fire_flash(col)
+		hud.trigger_fire_flash(UiThemeRef.CYAN)
+		player.trigger_fire_recoil(2.2)
+	return res
+
+
+## v1.1.2 통합 포탈 설치: 좌클릭/E/터치 모두 이 경로로 같은 색 포탈을 설치한다.
+func fire_portal_unified(desired_scale := -1.0) -> Dictionary:
+	if state != GameState.PLAYING:
+		return {"valid": false, "reason": "플레이 중이 아님"}
+	var hit := player.cast_portal_aim_hit()
+	var pref_up := -player.camera.global_transform.basis.z
+	pref_up.y = 0.0
+	if pref_up.length_squared() < 0.01:
+		pref_up = Vector3.FORWARD
+	var res := portal_mgr.try_place_unified(hit, pref_up.normalized(), desired_scale)
+	if bool(res.get("valid", false)):
+		hud.trigger_fire_flash(UiThemeRef.CYAN)
 		player.trigger_fire_recoil(2.2)
 	return res
 
@@ -1187,13 +1209,14 @@ func _handle_playing_input(event: InputEvent) -> void:
 			elif player.held_cube != null:
 				player.throw_held_cube()
 			else:
-				fire_portal(PortalNodeRef.PortalColor.BLUE)
+				fire_portal_unified()
 	elif event.is_action_pressed(&"pp_portal_orange"):
 		if not settings.should_show_touch_controls():
 			if portal_skill_active:
 				cancel_portal_skill()
 			else:
-				fire_portal(PortalNodeRef.PortalColor.ORANGE)
+				# v1.1.2: 색 구분 제거 — 우클릭도 같은 통합 설치로 동작한다.
+				fire_portal_unified()
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var kev: InputEventKey = event
 		if kev.keycode >= KEY_1 and kev.keycode <= KEY_9:
@@ -1407,20 +1430,22 @@ func _update_crosshair_feedback() -> void:
 		var col: Object = cube_hit.get("collider", null)
 		if col != null and col.has_method("set_held"):
 			if col.has_method("can_grab") and not bool(col.can_grab()):
-				hud.set_aim_feedback("invalid", "대형 중량 기물 (포탈로 이동 · Tab 정보)")
+				hud.set_aim_feedback("invalid", "대형 중량 기물 — 좌클릭/E로 바로 아래에 포탈 설치")
 			else:
-				hud.set_aim_feedback("grabbable", "F: 집기 · Tab: 기물 정보")
+				hud.set_aim_feedback("grabbable", "F: 집기 · 좌클릭/E: 아래에 포탈")
 			return
 
-	_last_aim_hit = player.cast_aim_ray(PortalMathRef.MAX_PORTAL_RANGE, 1)
+	_last_aim_hit = player.cast_portal_aim_hit()
 	if _last_aim_hit.is_empty():
 		hud.set_aim_feedback("neutral", "")
 		return
 	var pref_up := -player.camera.global_transform.basis.z
 	pref_up.y = 0.0
-	var eval := portal_mgr.evaluate_hit(_last_aim_hit, pref_up, PortalNodeRef.PortalColor.BLUE)
+	if pref_up.length_squared() < 0.01:
+		pref_up = Vector3.FORWARD
+	var eval := portal_mgr.evaluate_unified_hit(_last_aim_hit, pref_up.normalized())
 	if bool(eval.get("valid", false)):
-		hud.set_aim_feedback("portalable", "설치 가능 (%.2fx · E)" % portal_mgr.selected_scale)
+		hud.set_aim_feedback("portalable", "설치 가능 (%.2fx · 좌클릭/E)" % portal_mgr.selected_scale)
 	else:
 		hud.set_aim_feedback("invalid", str(eval.get("reason", "설치 불가")))
 
@@ -1440,6 +1465,8 @@ func _refresh_hud_portals() -> void:
 func _on_portal_placed(_color: int, _portal: PortalNode) -> void:
 	sfx.play("seal")
 	_refresh_hud_portals()
+	if hud != null and portal_mgr != null:
+		hud.show_toast("포탈 설치 (%d/2)" % portal_mgr.active_count(), 1.2)
 
 
 func _on_portal_rejected(_color: int, reason: String) -> void:

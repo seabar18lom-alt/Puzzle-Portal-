@@ -130,7 +130,8 @@ static func transform_through_portals(
 	local_pos.z = 0.0
 	var exit_normal := b_basis.z.normalized()
 	var clearance := maxf(0.55 * new_scale, 0.35)
-	var out_pos := exit_xf.origin + b_basis * (FLIP_Y * local_pos) + exit_normal * clearance
+	var exit_plane_point := exit_xf.origin + b_basis * (FLIP_Y * local_pos)
+	var out_pos := exit_plane_point + exit_normal * clearance
 
 	var local_vel := a_inv * velocity
 	var out_vel := b_basis * (FLIP_Y * local_vel)
@@ -160,6 +161,8 @@ static func transform_through_portals(
 		"scale": new_scale,
 		"ratio": ratio,
 		"exit_normal": exit_normal,
+		"exit_plane_point": exit_plane_point,
+		"exit_clearance": clearance,
 	}
 
 

@@ -1,10 +1,12 @@
 class_name PortalNode
 extends Node3D
-## 3D 포탈 인스턴스 (파란 문 / 주황 문) — v1.1.1.
+## 3D 포탈 인스턴스 (v1.1.2: 두 슬롯 모두 단일 통일 색 #3ec8ff).
 ## - 재귀 깊이 1 제한 (레이어 1 월드 / 레이어 2 포탈 표면 분리)
 ## - 거리 기반 LOD (기본 7m): 멀거나 프러스텀/벽 뒤면 발광 볼텍스 + UPDATE_DISABLED(부하 0), 진입 시 0.4초 열림 연출 + SubViewport 활성
 ## - 배율 시야 보정: 출구 배율 기준 near clip/최소 이격 보정 + 작은 출구(0.1x~0.5x) 최소 해상도 보장
 ## - 물리 판정(Area3D)은 LOD 상태와 무관하게 항상 동일 작동, 회수(Q) 시 통과 중 물체 안전 배출
+## - v1.1.2: 바닥/천장 포탈은 몸 중심이 아니라 발/머리 기준(침입 좌표 p)으로 판정 → 서 있기만 해도 진입
+## - v1.1.2: 출구 포탈은 물체가 트리거 밖으로 빠져나갈 때까지 재진입 잠금(바닥→바닥 왕복 방지)
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 
@@ -12,6 +14,8 @@ enum PortalColor { BLUE, ORANGE }
 
 const LOD_OPEN_DURATION := 0.4
 const MAX_RECURSION_DEPTH := 1
+## v1.1.2: 색 구분 제거 — 모든 포탈이 같은 선명한 시안색을 쓴다.
+const UNIFIED_ACCENT_COLOR := Color("#3ec8ff")
 
 signal body_teleported(body: Node3D, from_portal: PortalNode, to_portal: PortalNode, result: Dictionary)
 signal body_blocked_too_large(body: Node3D, entity_scale: float, portal_scale: float)
@@ -46,6 +50,7 @@ var _label_3d: Label3D
 var _pulse_time: float = 0.0
 var _cooldowns: Dictionary = {}
 var _tracked_bodies: Dictionary = {}
+var _exit_locked: Dictionary = {}
 
 
 func _init(p_color: int = PortalColor.BLUE) -> void:
@@ -65,7 +70,7 @@ func _exit_tree() -> void:
 
 
 func accent_color() -> Color:
-	return Color("#3ec8ff") if portal_color == PortalColor.BLUE else Color("#ff9a3c")
+	return UNIFIED_ACCENT_COLOR
 
 
 func _build_visuals() -> void:
@@ -239,6 +244,7 @@ func place(pos: Vector3, basis: Basis, p_scale: float) -> void:
 	lod_state = "closed_vortex"
 	_tracked_bodies.clear()
 	_cooldowns.clear()
+	_exit_locked.clear()
 	_rebuild_geometry()
 	_refresh_render_mode()
 
@@ -250,6 +256,7 @@ func clear_portal() -> void:
 	lod_state = "closed_vortex"
 	_tracked_bodies.clear()
 	_cooldowns.clear()
+	_exit_locked.clear()
 	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_refresh_render_mode()
@@ -396,6 +403,13 @@ func register_teleport_cooldown(body: Node3D, duration := 0.22) -> void:
 	_cooldowns[body.get_instance_id()] = duration
 
 
+## v1.1.2: 출구로 나온 물체가 이 포탈의 트리거 영역을 완전히 벗어날 때까지 재진입 금지.
+func register_exit_lock(body: Node3D, duration := 0.25) -> void:
+	var id := body.get_instance_id()
+	_exit_locked[id] = true
+	_cooldowns[id] = maxf(duration, 0.05)
+
+
 func _process(delta: float) -> void:
 	_pulse_time += delta
 	if _frame_mat != null and is_placed:
@@ -416,8 +430,21 @@ func _physics_process(delta: float) -> void:
 		else:
 			_cooldowns[id] = rem
 
+	# 출구 잠금은 물체가 이 포탈의 트리거 영역을 벗어나면 해제한다.
+	for id in _exit_locked.keys():
+		var locked_body: Node3D = instance_from_id(id)
+		if locked_body == null or not is_instance_valid(locked_body) or _trigger_area == null or not is_instance_valid(_trigger_area) or not _trigger_area.overlaps_body(locked_body):
+			_exit_locked.erase(id)
+
 	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
 		return
+
+	# v1.1.2: 포탈이 큐브/플레이어 밑에 새로 설치된 경우처럼 body_entered가 다시 오지 않는 정지 물체도
+	# 매 물리 프레임 겹침 목록을 직접 확인해 놓치지 않는다.
+	if _trigger_area != null and is_instance_valid(_trigger_area):
+		for b in _trigger_area.get_overlapping_bodies():
+			if b is Node3D and b.has_method("get_portal_state"):
+				_tracked_bodies[b.get_instance_id()] = true
 
 	var to_remove: Array = []
 	for id in _tracked_bodies.keys():
@@ -425,7 +452,10 @@ func _physics_process(delta: float) -> void:
 		if body == null or not is_instance_valid(body):
 			to_remove.append(id)
 			continue
-		if _cooldowns.has(id):
+		if _exit_locked.has(id) or _cooldowns.has(id):
+			continue
+		if _trigger_area != null and is_instance_valid(_trigger_area) and not _trigger_area.overlaps_body(body):
+			to_remove.append(id)
 			continue
 		if _check_and_teleport(body):
 			to_remove.append(id)
@@ -439,14 +469,17 @@ func _on_body_entered(body: Node3D) -> void:
 	if not body.has_method("get_portal_state"):
 		return
 	var id := body.get_instance_id()
-	if _cooldowns.has(id):
+	if _exit_locked.has(id) or _cooldowns.has(id):
 		return
 	_tracked_bodies[id] = true
 	_check_and_teleport(body)
 
 
 func _on_body_exited(body: Node3D) -> void:
-	_tracked_bodies.erase(body.get_instance_id())
+	var id := body.get_instance_id()
+	_tracked_bodies.erase(id)
+	_exit_locked.erase(id)
+	_cooldowns.erase(id)
 
 
 func _check_and_teleport(body: Node3D) -> bool:
@@ -458,16 +491,28 @@ func _check_and_teleport(body: Node3D) -> bool:
 	var body_pos: Vector3 = state.get("position", body.global_position)
 	var body_vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var entity_scale: float = float(state.get("scale", 1.0))
+	var body_height: float = float(state.get("height", 1.8 * entity_scale))
 
+	var nrm := global_transform.basis.z.normalized()
 	var local := global_transform.basis.transposed() * (body_pos - global_position)
 	var dim := PortalMathRef.portal_dimensions(portal_scale)
-	if absf(local.x) > dim.x * 0.55 or absf(local.y) > dim.y * 0.58:
+	var half_h := body_height * 0.5
+	# v1.1.2: 벽 포탈은 몸 중심(local.z), 바닥 포탈은 발밑(local.z - half_h), 천장 포탈은 머리끝(-local.z - half_h) 기준.
+	# p는 포탈 평면에서 방 안쪽으로 떨어진 거리(평면에 닿으면 0, 조금 들어가면 음수).
+	var p := local.z
+	var lateral_x := absf(local.x)
+	var lateral_y := absf(local.y)
+	if nrm.y > 0.5:
+		p = local.z - half_h
+	elif nrm.y < -0.5:
+		p = -local.z - half_h
+	if lateral_x > dim.x * 0.55 or lateral_y > dim.y * 0.58:
 		return false
-	var approach_vel := body_vel.dot(global_transform.basis.z)
-	var close_enough := local.z <= maxf(0.45 * entity_scale, 0.32) and local.z >= -0.95
-	if not close_enough:
+	var thick_tol := maxf(0.45 * entity_scale, 0.32)
+	if p > thick_tol or p < -0.95:
 		return false
-	if approach_vel > 0.65 and local.z > 0.12:
+	var approach_vel := body_vel.dot(nrm)
+	if approach_vel > 0.65 and p > 0.12:
 		return false
 
 	if not PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale):
@@ -501,7 +546,7 @@ func teleport_body_now(body: Node3D) -> bool:
 		entity_scale
 	)
 	register_teleport_cooldown(body, 0.25)
-	linked_portal.register_teleport_cooldown(body, 0.25)
+	linked_portal.register_exit_lock(body, 0.25)
 	body.apply_portal_teleport(res)
 	emit_signal("body_teleported", body, self, linked_portal, res)
 	return true

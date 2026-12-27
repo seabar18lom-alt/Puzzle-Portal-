@@ -1,11 +1,15 @@
 class_name PortalManager
 extends Node3D
-## 파란 포탈과 주황 포탈 한 쌍을 관리한다 (v1.1.1).
+## 포탈 한 쌍을 관리한다 (v1.1.2: 색 통일 · 조준 회수 Q · 통합 설치).
+## - 색 구분 없이 같은 시안색(#3ec8ff). 내부 슬롯 0(BLUE)/1(ORANGE)는 연결·배율 계산용으로만 유지
+## - 설치: 빈 슬롯을 먼저 채우고, 둘 다 차 있으면 더 오래된 슬롯을 교체
+## - 회수(Q): 바라보는(조준한) 포탈 1개만 제거. 안 보고 누르면 아무것도 지우지 않고 안내 사유 반환
 ## - 거리 기반 LOD(기본 7m), 프러스텀/가림 체크, 저FPS 자동 폴백
-## - 포탈 설치(E) 고스트 프리뷰 · 안전 회수(Q) · FOV/감마 동기화
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 const PortalNodeRef = preload("res://scripts/portal/portal_node.gd")
+const UNIFIED_PORTAL_COLOR := Color("#3ec8ff")
+const NO_AIM_REASON := "해제할 포탈을 바라보고 Q를 누르세요"
 
 signal portal_placed(color: int, portal: PortalNode)
 signal portal_rejected(color: int, reason: String)
@@ -75,8 +79,8 @@ func update_ghost_preview(show_ghost: bool, eval_result: Dictionary, color: int,
 	if _ghost_mesh.mesh is QuadMesh:
 		(_ghost_mesh.mesh as QuadMesh).size = dim
 	_ghost_mesh.global_transform = Transform3D(basis, pos + basis.z * 0.03)
-	var base_col := Color("#3ec8ff") if color == PortalNodeRef.PortalColor.BLUE else Color("#ff9a3c")
-	_ghost_mat.albedo_color = Color(base_col.r, base_col.g, base_col.b, 0.48) if valid else Color(1.0, 0.35, 0.40, 0.48)
+	# v1.1.2: 슬롯과 무관하게 고스트 미리보기 색 통일
+	_ghost_mat.albedo_color = Color(UNIFIED_PORTAL_COLOR.r, UNIFIED_PORTAL_COLOR.g, UNIFIED_PORTAL_COLOR.b, 0.48) if valid else Color(1.0, 0.35, 0.40, 0.48)
 	_ghost_mesh.visible = true
 
 
@@ -144,33 +148,142 @@ func clear_all() -> void:
 	emit_signal("portals_cleared")
 
 
-## Q 키 포탈 회수 스킬: 지정 색 또는 최근 설치 포탈 안전 회수.
+## Q 키 포탈 회수: 조준해서 지정한 슬롯의 포탈 1개만 안전 회수한다.
+## v1.1.2: 예전처럼 '최근 설치된 포탈'을 대신 지우는 Fallback은 제거했다.
 func withdraw_portal(preferred_color: int = -1) -> Dictionary:
-	var target: PortalNode = null
+	if preferred_color != PortalNodeRef.PortalColor.BLUE and preferred_color != PortalNodeRef.PortalColor.ORANGE:
+		return {"ok": false, "reason": NO_AIM_REASON, "ejected": 0, "aimed": false}
+	var target: PortalNode = blue_portal if preferred_color == PortalNodeRef.PortalColor.BLUE else orange_portal
+	if target == null or not target.is_placed:
+		return {"ok": false, "reason": NO_AIM_REASON, "ejected": 0, "aimed": false}
 	var col := preferred_color
-	if col == PortalNodeRef.PortalColor.BLUE and blue_portal.is_placed:
-		target = blue_portal
-	elif col == PortalNodeRef.PortalColor.ORANGE and orange_portal.is_placed:
-		target = orange_portal
-	else:
-		# 최근 설치된 활성 포탈 우선 회수
-		if _last_placed_color == PortalNodeRef.PortalColor.ORANGE and orange_portal.is_placed:
-			target = orange_portal
-			col = PortalNodeRef.PortalColor.ORANGE
-		elif blue_portal.is_placed:
-			target = blue_portal
-			col = PortalNodeRef.PortalColor.BLUE
-		elif orange_portal.is_placed:
-			target = orange_portal
-			col = PortalNodeRef.PortalColor.ORANGE
-	if target == null:
-		return {"ok": false, "reason": "회수할 포탈이 없습니다", "ejected": 0}
 	var ejected := target.safe_withdraw()
 	var other: PortalNode = orange_portal if col == PortalNodeRef.PortalColor.BLUE else blue_portal
 	if other != null:
 		other.configure_rendering(subviewport_enabled, viewport_tex_size, lod_distance, portal_res_scale)
 	emit_signal("portal_withdrawn", col, ejected)
-	return {"ok": true, "color": col, "ejected": ejected}
+	return {"ok": true, "color": col, "ejected": ejected, "aimed": true}
+
+
+## 시선(origin, look_dir) 상에서 가장 가까운 '바라보고 있는' 설치 포탈을 찾는다.
+func find_aimed_portal(
+	origin: Vector3,
+	look_dir: Vector3,
+	max_dist: float = PortalMathRef.MAX_PORTAL_RANGE,
+	space: PhysicsDirectSpaceState3D = null,
+	exclude: Array = []
+) -> Dictionary:
+	var result := {"portal": null, "color": -1, "distance": 0.0, "ok": false}
+	if look_dir.length_squared() < 0.0001:
+		return result
+	var d := look_dir.normalized()
+	var best: PortalNode = null
+	var best_color := -1
+	var best_dist := 1.0e9
+	for pair in [[blue_portal, PortalNodeRef.PortalColor.BLUE], [orange_portal, PortalNodeRef.PortalColor.ORANGE]]:
+		var p: PortalNode = pair[0]
+		var c: int = pair[1]
+		if p == null or not is_instance_valid(p) or not p.is_placed:
+			continue
+		var xf := p.global_transform
+		var n := xf.basis.z.normalized()
+		var denom := d.dot(n)
+		if denom > -0.05:
+			continue
+		var t := (xf.origin - origin).dot(n) / denom
+		if t <= 0.05 or t > max_dist:
+			continue
+		var hit_point := origin + d * t
+		var local := xf.basis.transposed() * (hit_point - xf.origin)
+		var dim := PortalMathRef.portal_dimensions(p.portal_scale)
+		var tol := 0.12
+		if absf(local.x) > dim.x * 0.5 + tol or absf(local.y) > dim.y * 0.5 + tol:
+			continue
+		if space != null and _ray_blocked_before(space, origin, d, t, exclude):
+			continue
+		if t < best_dist:
+			best_dist = t
+			best = p
+			best_color = c
+	if best != null:
+		result["portal"] = best
+		result["color"] = best_color
+		result["distance"] = best_dist
+		result["ok"] = true
+	return result
+
+
+## v1.1.2 Q 회수: 플레이어가 바라보는 포탈을 찾아 그 1개만 회수한다.
+func withdraw_aimed_portal(
+	origin: Vector3,
+	look_dir: Vector3,
+	max_dist: float = PortalMathRef.MAX_PORTAL_RANGE,
+	space: PhysicsDirectSpaceState3D = null,
+	exclude: Array = []
+) -> Dictionary:
+	var aim := find_aimed_portal(origin, look_dir, max_dist, space, exclude)
+	if not bool(aim.get("ok", false)):
+		return {"ok": false, "reason": NO_AIM_REASON, "ejected": 0, "aimed": false, "color": -1}
+	return withdraw_portal(int(aim["color"]))
+
+
+## 포탈 평면에 닿기 전에 다른 벽/바닥이 시선을 가리는지 검사(유리는 투과).
+func _ray_blocked_before(space: PhysicsDirectSpaceState3D, from: Vector3, dir: Vector3, plane_dist: float, exclude: Array) -> bool:
+	var origin := from
+	var travelled := 0.0
+	var reach := plane_dist + 0.4
+	for _i in 4:
+		var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * maxf(reach - travelled, 0.01), 1)
+		if not exclude.is_empty():
+			q.exclude = exclude
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			return false
+		var hit_pos: Vector3 = hit["position"]
+		var d_hit := travelled + origin.distance_to(hit_pos)
+		var col: Object = hit.get("collider", null)
+		var is_glass := false
+		if col != null and col is Node and (col as Node).has_meta("kind"):
+			is_glass = str((col as Node).get_meta("kind")) == "glass"
+		if is_glass:
+			travelled += origin.distance_to(hit_pos) + 0.03
+			if travelled >= reach:
+				return false
+			origin = from + dir * travelled
+			continue
+		return d_hit < plane_dist - 0.12
+	return false
+
+
+## v1.1.2: 다음 통합 설치(좌클릭/E)가 들어갈 슬롯. 빈 슬롯 우선, 둘 다 차면 더 오래된 슬롯 교체.
+func resolve_unified_slot() -> int:
+	if blue_portal != null and not blue_portal.is_placed:
+		return PortalNodeRef.PortalColor.BLUE
+	if orange_portal != null and not orange_portal.is_placed:
+		return PortalNodeRef.PortalColor.ORANGE
+	if _last_placed_color == PortalNodeRef.PortalColor.BLUE:
+		return PortalNodeRef.PortalColor.ORANGE
+	return PortalNodeRef.PortalColor.BLUE
+
+
+func evaluate_unified_hit(hit: Dictionary, preferred_up: Vector3, desired_scale := -1.0) -> Dictionary:
+	return evaluate_hit(hit, preferred_up, resolve_unified_slot(), desired_scale)
+
+
+func try_place_unified(hit: Dictionary, preferred_up: Vector3, desired_scale := -1.0) -> Dictionary:
+	var slot := resolve_unified_slot()
+	var eval := try_place_from_hit(hit, preferred_up, slot, desired_scale)
+	eval["color"] = slot
+	return eval
+
+
+func active_count() -> int:
+	var n := 0
+	if blue_portal != null and blue_portal.is_placed:
+		n += 1
+	if orange_portal != null and orange_portal.is_placed:
+		n += 1
+	return n
 
 
 func both_active() -> bool:
@@ -186,7 +299,7 @@ func current_ratio_summary() -> String:
 		return "미연결"
 	var b_to_o := PortalMathRef.compute_scale_ratio(blue_portal.portal_scale, orange_portal.portal_scale)
 	var o_to_b := PortalMathRef.compute_scale_ratio(orange_portal.portal_scale, blue_portal.portal_scale)
-	return "파랑→주황 ×%.2f | 주황→파랑 ×%.2f" % [b_to_o, o_to_b]
+	return "A→B ×%.2f | B→A ×%.2f" % [b_to_o, o_to_b]
 
 
 func evaluate_hit(hit: Dictionary, preferred_up: Vector3, color: int, desired_scale := -1.0) -> Dictionary:
