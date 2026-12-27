@@ -238,6 +238,9 @@ func _create_block(idx: int, b: Dictionary) -> StaticBody3D:
 	sb.set_meta("portalable", is_portalable)
 	sb.set_meta("surface_size", sz)
 	sb.set_meta("kind", kind)
+	# v1.2.0: 문턱(aperture) 충돌 예외 대상 호스트 블록 검색용 그룹
+	if is_portalable:
+		sb.add_to_group("portal_host_blocks")
 	if not uid.is_empty():
 		sb.set_meta("editor_uid", uid)
 

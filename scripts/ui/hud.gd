@@ -454,7 +454,7 @@ func update_placement_hud(active: bool, color_name: String, p_scale: float, vali
 	if not active:
 		return
 	var dim := PortalMathRef.portal_dimensions(p_scale)
-	var status := "✓ 설치 가능 (손 떼기/좌클릭 확정)" if valid else ("✗ 불가: " + reason)
+	var status := ("✓ 설치 가능 (손 떼기/좌클릭 확정)" + ((" · " + reason) if reason != "" else "")) if valid else ("✗ 불가: " + reason)
 	var charge_txt := (" [준비 %.0f%%]" % (charge_pct * 100.0)) if charge_pct < 0.99 else ""
 	placement_info_label.text = "%s · %.2fx (%.2fm×%.2fm)%s\n%s" % [color_name, p_scale, dim.x, dim.y, charge_txt, status]
 	placement_info_label.add_theme_color_override("font_color", UiThemeRef.MINT if valid else UiThemeRef.RED)

@@ -21,6 +21,10 @@ const BASE_CUBE_SIZE := 0.85
 const BASE_CUBE_MASS := 10.0
 const MAX_PORTAL_RANGE := 48.0
 const MAX_RECURSION_DEPTH := 1
+## v1.2.0: Portal 2식 다단계 Bump 배치 보정 상수 (P2SR Portal Placement 5단계 참고)
+const BUMP_MAX_ITERATIONS := 6
+const BUMP_EDGE_MARGIN := 0.04
+const BUMP_PORTAL_GAP := 0.06
 
 ## 포탈 로컬 공간 180도 Y축 회전 행렬 (거울 반전 없는 연속 공간 변환, det = +1)
 const FLIP_Y := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, -1.0))
@@ -31,7 +35,8 @@ static func build_portal_basis(surface_normal: Vector3, preferred_up := Vector3.
 	if n.length_squared() < 0.5:
 		n = Vector3.BACK
 	var ref_up := preferred_up
-	if absf(n.dot(Vector3.UP)) < 0.85:
+	# v1.2.0: 벽(|n.y| < 0.5)은 세계 UP을 우선 쓰고, 바닥/천장은 조준 수평 방향(preferred_up)을 기준으로 윗변을 정한다.
+	if absf(n.dot(Vector3.UP)) < 0.5:
 		ref_up = Vector3.UP
 	else:
 		var projected := ref_up - n * ref_up.dot(n)
@@ -105,7 +110,9 @@ static func cube_physics_for_scale(entity_scale: float, base_mass := BASE_CUBE_M
 	}
 
 
-## 포탈 A(입구) → 포탈 B(출구) 통과 시 위치·속도·시선·카메라 롤·중력 보정 결과를 계산한다.
+## 포탈 A(입구) → 포탈 B(출구) 통과 시 위치·속도·시선·각속도·중력 보정 결과를 계산한다.
+## v1.2.0: "speedy thing goes in, speedy thing comes out" — 출구 최소 속도(2.4 m/s) 강제 가산을 제거해
+## 실제 물리 속도를 크기 그대로 보존하고, 큐브 angular_velocity도 포탈 기준 회전 행렬로 함께 변환한다.
 static func transform_through_portals(
 	world_pos: Vector3,
 	velocity: Vector3,
@@ -116,7 +123,7 @@ static func transform_through_portals(
 	entry_scale: float,
 	exit_scale: float,
 	entity_scale: float,
-	min_exit_speed := 2.4
+	angular_velocity := Vector3.ZERO
 ) -> Dictionary:
 	var ratio := compute_scale_ratio(entry_scale, exit_scale)
 	var new_scale := apply_scale_ratio(entity_scale, entry_scale, exit_scale)
@@ -135,9 +142,9 @@ static func transform_through_portals(
 
 	var local_vel := a_inv * velocity
 	var out_vel := b_basis * (FLIP_Y * local_vel)
-	var out_along_normal := out_vel.dot(exit_normal)
-	if out_along_normal < min_exit_speed:
-		out_vel += exit_normal * (min_exit_speed - out_along_normal)
+	# v1.2.0: 최소 속도 강제 가산 제거 — 들어간 속도 크기를 그대로 보존한다(플링 에너지 보존).
+	var local_ang := a_inv * angular_velocity
+	var out_ang := b_basis * (FLIP_Y * local_ang)
 
 	var fwd_in := look_forward.normalized()
 	if fwd_in.length_squared() < 0.5:
@@ -153,6 +160,7 @@ static func transform_through_portals(
 	return {
 		"position": out_pos,
 		"velocity": out_vel,
+		"angular_velocity": out_ang,
 		"forward": stabilized["forward"],
 		"yaw": stabilized["yaw"],
 		"pitch": stabilized["pitch"],
@@ -166,40 +174,25 @@ static func transform_through_portals(
 	}
 
 
+## v1.2.0: 수직 시선(바닥↔벽)을 억지로 수평으로 꺾지 않고 짐벌 방지용 ±89°만 제한한다.
+## 롤 보정은 0 — 진행 방향(fwd)과 월드 UP만으로 yaw/pitch를 다시 계산해 자연스럽게 Re-upright 된다.
 static func stabilize_camera_and_gravity(
 	out_forward: Vector3,
 	out_up: Vector3,
 	exit_normal: Vector3
 ) -> Dictionary:
 	var fwd := out_forward.normalized()
-	if absf(fwd.y) > 0.96:
-		var horiz := Vector3(out_up.x, 0.0, out_up.z)
-		if horiz.length_squared() < 0.01:
-			horiz = Vector3(exit_normal.x, 0.0, exit_normal.z)
-		if horiz.length_squared() < 0.01:
-			horiz = Vector3.FORWARD
-		horiz = horiz.normalized()
-		fwd = (horiz * 0.35 + Vector3(0.0, signf(fwd.y) * 0.936, 0.0)).normalized()
-
+	if fwd.length_squared() < 0.5:
+		fwd = exit_normal.normalized() if exit_normal.length_squared() > 0.5 else Vector3.FORWARD
+	var max_pitch := deg_to_rad(89.0)
 	var yaw := atan2(-fwd.x, -fwd.z)
-	var pitch := clampf(asin(clampf(fwd.y, -0.985, 0.985)), deg_to_rad(-82.0), deg_to_rad(82.0))
-
-	var target_right := fwd.cross(Vector3.UP)
-	var roll_impulse := 0.0
-	if target_right.length_squared() > 0.001:
-		target_right = target_right.normalized()
-		var target_up := target_right.cross(fwd).normalized()
-		var proj_up := (out_up - fwd * out_up.dot(fwd)).normalized()
-		if proj_up.length_squared() > 0.01:
-			var cos_r := clampf(target_up.dot(proj_up), -1.0, 1.0)
-			var sin_r := target_right.dot(proj_up)
-			roll_impulse = clampf(atan2(sin_r, cos_r), deg_to_rad(-40.0), deg_to_rad(40.0))
-
+	var pitch := clampf(asin(clampf(fwd.y, -0.9998, 0.9998)), -max_pitch, max_pitch)
+	var _up_ignored := out_up
 	return {
 		"forward": fwd,
 		"yaw": yaw,
 		"pitch": pitch,
-		"roll_impulse": roll_impulse,
+		"roll_impulse": 0.0,
 		"gravity_dir": Vector3.DOWN,
 	}
 
@@ -288,6 +281,184 @@ static func portals_overlap(
 	return planar.length() < min_sep
 
 
+## v1.2.0: Portal 2식 최대 Bump 변위 상한 — √((w²+h²)/2) × 0.9 (포탈 2 PC판 기준의 0.9배 완화).
+static func max_bump_distance(portal_scale: float) -> float:
+	var d := portal_dimensions(portal_scale)
+	return 0.9 * sqrt((d.x * d.x + d.y * d.y) * 0.5)
+
+
+static func _support_half_extent(box_half: Vector3, dir_local: Vector3) -> float:
+	return absf(dir_local.x) * box_half.x + absf(dir_local.y) * box_half.y + absf(dir_local.z) * box_half.z
+
+
+static func _fit_failure(reason: String, hit_pos: Vector3, basis: Basis) -> Dictionary:
+	return {
+		"valid": false,
+		"reason": reason,
+		"position": hit_pos,
+		"basis": basis,
+		"nudged": false,
+		"nudge_distance": 0.0,
+		"nudge_vec": Vector3.ZERO,
+		"bump_iterations": 0,
+		"from": hit_pos,
+	}
+
+
+## 축 하나에서 블로커(중심 center, 최소 이격 sep)와 겹치지 않는 가장 가까운 좌표를 [lo, hi] 안에서 찾는다.
+## 양쪽 모두 가능하면 가까운 쪽, 거리가 같으면 aim_dir(조준한 쪽) 방향을 고른다.
+static func _nearest_clear_axis(x: float, center: float, sep: float, lo: float, hi: float, aim_dir: float) -> Variant:
+	var left_c := clampf(minf(x, center - sep), lo, hi)
+	var has_left := left_c <= center - sep + 0.0001
+	var right_c := clampf(maxf(x, center + sep), lo, hi)
+	var has_right := right_c >= center + sep - 0.0001
+	if has_left and has_right:
+		var dl := absf(left_c - x)
+		var dr := absf(right_c - x)
+		if absf(dl - dr) <= 0.0001:
+			return right_c if aim_dir >= 0.0 else left_c
+		return left_c if dl < dr else right_c
+	if has_left:
+		return left_c
+	if has_right:
+		return right_c
+	return null
+
+
+## v1.2.0: 표면 경계 클램프(모서리 여유) + 다른 포탈 밀어내기(Bump)를 최대 6회 반복해
+## 유효한 설치 위치를 탐색한다. 조준점에서 최대 변위를 넘거나 공간이 없으면 거부한다.
+## existing_portals: [{position: Vector3, normal: Vector3, scale: float}, ...]
+static func search_surface_fit(
+	hit_pos: Vector3,
+	surface_normal: Vector3,
+	surface_xf: Transform3D,
+	surface_size: Vector3,
+	portal_scale: float,
+	preferred_up := Vector3.UP,
+	existing_portals: Array = []
+) -> Dictionary:
+	var dim := portal_dimensions(portal_scale)
+	var half_w := dim.x * 0.5
+	var half_h := dim.y * 0.5
+	var n := surface_normal.normalized()
+	if n.length_squared() < 0.5:
+		n = Vector3.UP
+	var basis := build_portal_basis(n, preferred_up)
+	var right := basis.x
+	var up := basis.y
+
+	var inv_surf := surface_xf.basis.transposed()
+	var box_half := surface_size * 0.5
+	var face_origin := surface_xf.origin + n * _support_half_extent(box_half, inv_surf * n)
+	var surf_half_r := _support_half_extent(box_half, inv_surf * right)
+	var surf_half_u := _support_half_extent(box_half, inv_surf * up)
+
+	var margin := BUMP_EDGE_MARGIN
+	var u_min := -surf_half_r + half_w + margin
+	var u_max := surf_half_r - half_w - margin
+	var v_min := -surf_half_u + half_h + margin
+	var v_max := surf_half_u - half_h - margin
+	if u_min > u_max + 0.001 or v_min > v_max + 0.001:
+		return _fit_failure("표면이 포탈 크기(%.2fx)보다 작습니다" % portal_scale, hit_pos, basis)
+
+	var aim_rel := hit_pos - face_origin
+	var aim_u := aim_rel.dot(right)
+	var aim_v := aim_rel.dot(up)
+	var u := clampf(aim_u, u_min, u_max)
+	var v := clampf(aim_v, v_min, v_max)
+
+	# 같은 평면의 기존 포탈 목록 — 겹치면 포탈 축 방향으로 밀어낸다.
+	var blockers: Array = []
+	for ep in existing_portals:
+		if not (ep is Dictionary):
+			continue
+		var epos: Vector3 = ep.get("position", Vector3.ZERO)
+		var enrm: Vector3 = ep.get("normal", n)
+		if enrm.length_squared() < 0.5:
+			continue
+		enrm = enrm.normalized()
+		if enrm.dot(n) < 0.85:
+			continue
+		var e_rel := epos - face_origin
+		if absf(e_rel.dot(n)) > 0.35:
+			continue
+		var edim := portal_dimensions(float(ep.get("scale", portal_scale)))
+		blockers.append({
+			"u": e_rel.dot(right),
+			"v": e_rel.dot(up),
+			"sep_u": half_w + edim.x * 0.5 + BUMP_PORTAL_GAP,
+			"sep_v": half_h + edim.y * 0.5 + BUMP_PORTAL_GAP,
+		})
+
+	var iterations := 0
+	var resolved := true
+	for _iter in BUMP_MAX_ITERATIONS:
+		u = clampf(u, u_min, u_max)
+		v = clampf(v, v_min, v_max)
+		var block_idx := -1
+		var worst := 0.0
+		for bi in blockers.size():
+			var b: Dictionary = blockers[bi]
+			var pen_u: float = float(b["sep_u"]) - absf(u - float(b["u"]))
+			var pen_v: float = float(b["sep_v"]) - absf(v - float(b["v"]))
+			if pen_u > 0.0001 and pen_v > 0.0001:
+				var depth := minf(pen_u, pen_v)
+				if depth > worst:
+					worst = depth
+					block_idx = bi
+		if block_idx < 0:
+			break
+		iterations += 1
+		var b: Dictionary = blockers[block_idx]
+		var bu: float = float(b["u"])
+		var bv: float = float(b["v"])
+		var su: float = float(b["sep_u"])
+		var sv: float = float(b["sep_v"])
+		var opt_u: Variant = _nearest_clear_axis(u, bu, su, u_min, u_max, aim_u - bu)
+		var opt_v: Variant = _nearest_clear_axis(v, bv, sv, v_min, v_max, aim_v - bv)
+		if opt_u == null and opt_v == null:
+			resolved = false
+			break
+		if opt_u != null and opt_v != null:
+			var cu: float = float(opt_u)
+			var cv: float = float(opt_v)
+			if absf(cu - u) <= absf(cv - v) + 0.0001:
+				u = cu
+			else:
+				v = cv
+		elif opt_u != null:
+			u = float(opt_u)
+		else:
+			v = float(opt_v)
+	if resolved:
+		for b in blockers:
+			if absf(u - float(b["u"])) < float(b["sep_u"]) - 0.001 and absf(v - float(b["v"])) < float(b["sep_v"]) - 0.001:
+				resolved = false
+				break
+	if not resolved:
+		return _fit_failure("다른 포탈과 겹칩니다", hit_pos, basis)
+
+	var nudge_u := u - aim_u
+	var nudge_v := v - aim_v
+	var nudge_dist := sqrt(nudge_u * nudge_u + nudge_v * nudge_v)
+	if nudge_dist > max_bump_distance(portal_scale) + 0.0001:
+		return _fit_failure("밀려 붙일 수 있는 범위를 초과했습니다", hit_pos, basis)
+
+	var final_pos := face_origin + right * u + up * v + n * 0.025
+	return {
+		"valid": true,
+		"reason": "",
+		"position": final_pos,
+		"basis": basis,
+		"nudged": nudge_dist > 0.01,
+		"nudge_distance": nudge_dist,
+		"nudge_vec": final_pos - hit_pos,
+		"bump_iterations": iterations,
+		"from": hit_pos,
+	}
+
+
+## 하위 호환 래퍼 — 기존 단일 표면 검증 호출(기존 테스트 포함)은 Bump 탐색(기존 포탈 없음)으로 처리된다.
 static func validate_surface_fit(
 	hit_pos: Vector3,
 	surface_normal: Vector3,
@@ -296,44 +467,4 @@ static func validate_surface_fit(
 	portal_scale: float,
 	preferred_up := Vector3.UP
 ) -> Dictionary:
-	var dim := portal_dimensions(portal_scale)
-	var half_w := dim.x * 0.5
-	var half_h := dim.y * 0.5
-	var basis := build_portal_basis(surface_normal, preferred_up)
-
-	var inv_surf := surface_xf.basis.transposed()
-	var local_hit := inv_surf * (hit_pos - surface_xf.origin)
-	var local_right := inv_surf * basis.x
-	var local_up := inv_surf * basis.y
-	var local_n := inv_surf * basis.z
-	var half_ext := surface_size * 0.5
-
-	var need := Vector3(
-		absf(local_right.x) * half_w + absf(local_up.x) * half_h,
-		absf(local_right.y) * half_w + absf(local_up.y) * half_h,
-		absf(local_right.z) * half_w + absf(local_up.z) * half_h
-	)
-
-	var margin := 0.04
-	var clamped_local := local_hit
-	for axis in 3:
-		if absf(local_n[axis]) > 0.85:
-			continue
-		var avail := half_ext[axis] - margin
-		if need[axis] > avail + 0.02:
-			return {
-				"valid": false,
-				"reason": "표면이 포탈 크기(%.2fx)보다 작습니다" % portal_scale,
-				"position": hit_pos,
-				"basis": basis,
-			}
-		var max_center := maxf(0.0, avail - need[axis])
-		clamped_local[axis] = clampf(local_hit[axis], -max_center, max_center)
-
-	var final_pos := surface_xf.origin + surface_xf.basis * clamped_local + basis.z * 0.025
-	return {
-		"valid": true,
-		"reason": "",
-		"position": final_pos,
-		"basis": basis,
-	}
+	return search_surface_fit(hit_pos, surface_normal, surface_xf, surface_size, portal_scale, preferred_up, [])

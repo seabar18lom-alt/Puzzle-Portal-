@@ -38,7 +38,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.1.2 (포탈 색 통일 · 기본 포탈 가능 · 큐브 밑 바닥 · 바닥 포탈 진입 · 조준 Q 회수) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.2.0 (진짜 뚫림 문턱 예외 · 물리 충실화 · 다단계 Bump) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -60,6 +60,7 @@ func _run_all() -> void:
 	await _test_controls_skills_and_expanded_settings()
 	await _test_mass_invariance_recovery_heavy_portal_and_rolling()
 	await _test_v112_play_feedback_five()
+	await _test_v120_systems()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -1598,5 +1599,450 @@ func _test_v112_aimed_q_withdraw() -> void:
 	check(str(q3.get("reason", "")).find("바라보고 Q") >= 0, "Q: 안내 사유 반환", str(q3.get("reason", "")))
 
 
+# ── 22. v1.2.0 진짜 뚫림(문턱 충돌 예외) · 물리 충실화 · 다단계 Bump ─────────
 
+func _test_v120_systems() -> void:
+	section("22. v1.2.0 진짜 뚫림(호스트 문턱 예외) · 텔레포트 물리 충실화 · 다단계 Bump 배치")
+	_cleanup()
+	await process_frame
+	await _test_v120_aperture_wall_exception()
+	await _test_v120_aperture_floor_cube_fall()
+	await _test_v120_aperture_release_paths()
+	await _test_v120_velocity_angle_and_camera_fidelity()
+	await _test_v120_bump_placement()
+	await _test_v120_held_cube_through_portal()
+
+
+func _test_v120_aperture_wall_exception() -> void:
+	print("  [22-1] 문턱 충돌 예외: 벽 포탈 반쯤 진입 → 평면 통과 → 예외 즉시 복구")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	var player: PlayerController = _spawn(PlayerRef.new())
+	await physics_frame
+	var surf_l: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var rl: Dictionary = pm.try_place_from_hit({"collider": surf_l, "position": Vector3(-7.0, 1.4, 7.0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var rr: Dictionary = pm.try_place_from_hit({"collider": surf_r, "position": Vector3(7.0, 1.4, 7.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(rl.get("valid", false)) and bool(rr.get("valid", false)) and pm.both_active(), "좌/우 벽 1.0x 포탈 설치·연결", "%s / %s" % [str(rl.get("reason", "")), str(rr.get("reason", ""))])
+	var blue: PortalNode = pm.blue_portal
+	var orange: PortalNode = pm.orange_portal
+	check(blue.host_blocks.has(surf_l) and orange.host_blocks.has(surf_r), "호스트 StaticBody3D가 host_blocks에 등록됨")
+
+	player.reset_at(Vector3(-6.1, 0.05, 7.0), 90.0, 1.0)
+	player.controls_enabled = true
+	player.velocity = Vector3.ZERO
+	for _i in 8:
+		await physics_frame
+	check(absf(player.global_position.x - (-6.1)) < 0.3 and absf(player.global_position.z - 7.0) < 0.3, "벽 앞 0.9m에서 1.0x 플레이어 대기")
+	check(not blue.is_aperture_open_for(player), "문턱에 닿기 전에는 충돌 예외가 열리지 않음")
+	var tp_results: Array = []
+	pm.entity_teleported.connect(func(b, _from_p, _to_p, r): tp_results.append({"body": b, "res": r}))
+	var saw_aperture := false
+	var saw_host_exception := false
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 120:
+		await physics_frame
+		if not tp_results.is_empty():
+			break
+		if blue.is_aperture_open_for(player):
+			saw_aperture = true
+			if player.get_collision_exceptions().has(surf_l):
+				saw_host_exception = true
+	player.virtual_move = Vector2.ZERO
+	check(saw_aperture, "벽 포탈 문턱 진입 시 충돌 예외 열림")
+	check(saw_host_exception, "플레이어 get_collision_exceptions()에 호스트 벽 surf_l 포함")
+	check(tp_results.size() == 1, "플레이어가 벽 포탈을 통해 출구로 텔레포트", "count=%d" % tp_results.size())
+	check(blue.last_teleport_p <= -PortalNodeRef.CROSS_PLANE_DEPTH + 0.002, "몸 중심이 포탈 평면 안쪽 6cm 이상 들어간 뒤 텔레포트(반쯤 뚫림)", "p=%.3f" % blue.last_teleport_p)
+	check(player.global_position.x > 5.0, "출구(오른쪽 벽 포탈 앞)로 이동", "x=%.2f" % player.global_position.x)
+	check(not blue.is_aperture_open_for(player), "통과 직후 입구 문턱 예외 해제")
+	check(not player.get_collision_exceptions().has(surf_l), "통과 직후 호스트 충돌 예외 100% 복구")
+	check(player.get_collision_exceptions().is_empty(), "통과 직후 남은 충돌 예외 없음", str(player.get_collision_exceptions()))
+	check(not orange.is_aperture_open_for(player), "출구 잠금 중 출구 문턱 예외는 열리지 않음")
+
+
+func _test_v120_aperture_floor_cube_fall() -> void:
+	print("  [22-2] 바닥 포탈 위 무거운 큐브: 충돌 예외로 실제 낙하 → 텔레포트 → 예외 복구")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await physics_frame
+	var floor_block: StaticBody3D = _find_floor_block(chamber)
+	var top_y: float = floor_block.global_position.y + (floor_block.get_meta("surface_size") as Vector3).y * 0.5
+	var cube: GrabbableCube = CubeRef.new()
+	cube.setup("v120_heavy", Vector3(1.5, top_y + 0.47, 1.5), 1.0, 50.0, "cube", "heavy_prop")
+	_spawn(cube)
+	for _i in 30:
+		await physics_frame
+	check(absf(cube.mass - 50.0) < 0.1 and cube.global_position.y < top_y + 0.46, "50kg 중량 큐브가 바닥에 안착", "y=%.3f" % cube.global_position.y)
+	var rest_y: float = cube.global_position.y
+	var r_floor: Dictionary = pm.try_place_from_hit({"collider": floor_block, "position": Vector3(cube.global_position.x, top_y, cube.global_position.z), "normal": Vector3.UP}, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var r_wall: Dictionary = pm.try_place_from_hit({"collider": surf_r, "position": Vector3(7.0, 1.5, 1.5), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r_floor.get("valid", false)) and bool(r_wall.get("valid", false)) and pm.both_active(), "바닥 포탈(블루) + 벽 출구 포탈(오렌지) 설치·연결", "%s / %s" % [str(r_floor.get("reason", "")), str(r_wall.get("reason", ""))])
+	var blue: PortalNode = pm.blue_portal
+	check(blue.host_blocks.has(floor_block), "바닥 포탈 host_blocks에 바닥 StaticBody3D 등록")
+	var tp_results: Array = []
+	pm.entity_teleported.connect(func(b, _from_p, _to_p, r): tp_results.append({"body": b, "res": r}))
+	var aperture_seen := false
+	var exception_seen := false
+	var fell_before_teleport := false
+	var prev_speed := 0.0
+	for _i in 60:
+		await physics_frame
+		if not tp_results.is_empty():
+			break
+		if blue.is_aperture_open_for(cube):
+			aperture_seen = true
+			if cube.get_collision_exceptions().has(floor_block):
+				exception_seen = true
+			if cube.global_position.y < rest_y - 0.012:
+				fell_before_teleport = true
+			prev_speed = cube.linear_velocity.length()
+	check(aperture_seen, "바닥 포탈이 큐브 발밑 문턱 충돌 예외를 연다")
+	check(exception_seen, "큐브 get_collision_exceptions()에 바닥 호스트 블록 포함")
+	check(fell_before_teleport, "큐브가 바닥에 붙어 있지 않고 실제로 아래로 낙하", "rest_y=%.3f" % rest_y)
+	check(tp_results.size() == 1, "큐브가 바닥 포탈을 통해 출구로 텔레포트", "count=%d" % tp_results.size())
+	var out_res: Dictionary = tp_results[0]["res"] if not tp_results.is_empty() else {}
+	var out_speed: float = (out_res.get("velocity", Vector3.ZERO) as Vector3).length()
+	check(out_speed < 2.4 and absf(out_speed - prev_speed) < 0.8, "출구 속도에 최소 2.4 m/s 강제 가산 없음(낙하 속도 보존)", "prev=%.3f out=%.3f" % [prev_speed, out_speed])
+	check(cube.global_position.x > 5.5, "큐브가 벽 출구 포탈 앞으로 이동", "x=%.2f" % cube.global_position.x)
+	check(not blue.is_aperture_open_for(cube) and not cube.get_collision_exceptions().has(floor_block), "텔레포트 직후 입구 충돌 예외 복구")
+
+
+func _test_v120_aperture_release_paths() -> void:
+	print("  [22-3] 문턱 예외 복구: Q 회수 · clear_all · 연결 비활성 · 교체 · 맵 이탈 안전 복구")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await physics_frame
+	var floor_block: StaticBody3D = _find_floor_block(chamber)
+	var top_y: float = floor_block.global_position.y + (floor_block.get_meta("surface_size") as Vector3).y * 0.5
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var cube: GrabbableCube = CubeRef.new()
+	cube.setup("v120_rel", Vector3(1.5, top_y + 0.47, 1.5), 1.0, 50.0, "cube", "heavy_prop")
+	_spawn(cube)
+	for _i in 25:
+		await physics_frame
+	var floor_hit := {"collider": floor_block, "position": Vector3(1.5, top_y, 1.5), "normal": Vector3.UP}
+	var floor_hit2 := {"collider": floor_block, "position": Vector3(3.0, top_y, 3.0), "normal": Vector3.UP}
+	var wall_hit := {"collider": surf_r, "position": Vector3(7.0, 1.5, 1.5), "normal": Vector3(-1, 0, 0)}
+	var tp_results: Array = []
+	pm.entity_teleported.connect(func(b, _from_p, _to_p, r): tp_results.append({"body": b, "res": r}))
+	var rest_y: float = top_y + 0.425
+
+	# (a) Q 조준 회수 → 예외 복구 + 큐브 안전 배출
+	pm.try_place_from_hit(floor_hit, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(wall_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	var opened_a := false
+	for _i in 3:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(cube):
+			opened_a = true
+			break
+	check(opened_a and cube.get_collision_exceptions().has(floor_block), "(a) 바닥 포탈 아래 큐브 문턱 예외 열림")
+	var q: Dictionary = pm.withdraw_portal(PortalNodeRef.PortalColor.BLUE)
+	check(bool(q.get("ok", false)) and int(q.get("ejected", 0)) >= 1, "(a) Q 회수로 통과 중 큐브 안전 배출", str(q))
+	check(pm.blue_portal.aperture_open_count() == 0 and cube.get_collision_exceptions().is_empty(), "(a) Q 회수 직후 문턱 예외 100% 복구", str(cube.get_collision_exceptions()))
+	check(cube.global_position.y > top_y + 0.55, "(a) 큐브가 바닥 위로 안전 배출", "y=%.2f" % cube.global_position.y)
+	for _i in 45:
+		await physics_frame
+	check(tp_results.is_empty() and absf(cube.global_position.y - rest_y) < 0.05, "(a) 배출된 큐브가 바닥에 정상 착지(텔레포트 없음)", "y=%.3f tp=%d" % [cube.global_position.y, tp_results.size()])
+
+	# (b) clear_all(전체 해제/리셋 경로) → 예외 복구 + 배출
+	pm.try_place_from_hit(floor_hit, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(wall_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	var opened_b := false
+	for _i in 3:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(cube):
+			opened_b = true
+			break
+	check(opened_b, "(b) 재설치 후 문턱 예외 열림")
+	pm.clear_all()
+	check(pm.blue_portal.aperture_open_count() == 0 and pm.orange_portal.aperture_open_count() == 0 and cube.get_collision_exceptions().is_empty(), "(b) clear_all 직후 모든 문턱 예외 복구")
+	check(cube.global_position.y > top_y + 0.55, "(b) clear_all 시 큐브 안전 배출", "y=%.2f" % cube.global_position.y)
+	for _i in 45:
+		await physics_frame
+	check(tp_results.is_empty() and absf(cube.global_position.y - rest_y) < 0.05, "(b) 큐브가 바닥에 정상 착지(텔레포트 없음)", "y=%.3f tp=%d" % [cube.global_position.y, tp_results.size()])
+
+	# (c) 연결 포탈 비활성(Q로 반대쪽만 회수) → 남은 포탈이 예외 복구 + 배출
+	pm.try_place_from_hit(floor_hit, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(wall_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	var opened_c := false
+	for _i in 3:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(cube):
+			opened_c = true
+			break
+	check(opened_c, "(c) 재설치 후 문턱 예외 열림")
+	pm.withdraw_portal(PortalNodeRef.PortalColor.ORANGE)
+	for _i in 3:
+		await physics_frame
+	check(pm.blue_portal.aperture_open_count() == 0 and cube.get_collision_exceptions().is_empty(), "(c) 연결 비활성화 시 남은 포탈의 문턱 예외 복구", str(cube.get_collision_exceptions()))
+	check(cube.global_position.y > top_y + 0.5, "(c) 비활성화 시 큐브 안전 배출", "y=%.2f" % cube.global_position.y)
+	for _i in 45:
+		await physics_frame
+	check(tp_results.is_empty() and absf(cube.global_position.y - rest_y) < 0.05, "(c) 큐브가 바닥에 정상 착지(텔레포트 없음)", "y=%.3f tp=%d" % [cube.global_position.y, tp_results.size()])
+
+	# (d) 같은 슬롯 포탈 교체(place) → 이전 호스트 예외 복구 + 배출
+	pm.clear_all()
+	await physics_frame
+	pm.try_place_from_hit(floor_hit, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(wall_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	for _i in 3:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(cube):
+			break
+	pm.try_place_from_hit(floor_hit2, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	check(pm.blue_portal.aperture_open_count() == 0 and cube.get_collision_exceptions().is_empty(), "(d) 포탈 교체(place) 직후 이전 문턱 예외 복구", str(cube.get_collision_exceptions()))
+	for _i in 45:
+		await physics_frame
+	check(absf(cube.global_position.y - rest_y) < 0.05, "(d) 교체 후 큐브가 바닥에 정상 착지", "y=%.3f" % cube.global_position.y)
+
+	# (e) 예외가 열린 채 맵 밖(아래)으로 이탈 → 직전 안전 위치로 복구하고 예외 복구
+	pm.clear_all()
+	await physics_frame
+	pm.try_place_from_hit(floor_hit, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(wall_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	var opened_e := false
+	for _i in 3:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(cube):
+			opened_e = true
+			break
+	check(opened_e, "(e) 맵 이탈 안전 복구용 문턱 예외 열림")
+	cube.global_position = Vector3(1.5, -10.5, 1.5)
+	cube.linear_velocity = Vector3.ZERO
+	await physics_frame
+	await physics_frame
+	check(absf(cube.global_position.y - rest_y) < 0.25 and cube.global_position.y > top_y + 0.2, "(e) 맵 밖 추락 시 직전 안전 위치(바닥 위)로 복구", "y=%.2f" % cube.global_position.y)
+	check(pm.blue_portal.aperture_open_count() == 0 and cube.get_collision_exceptions().is_empty(), "(e) 안전 복구 시 문턱 예외 즉시 해제", str(cube.get_collision_exceptions()))
+	pm.clear_all()
+
+	# (f) 문턱 바깥으로 완전히 이탈 → 예외 즉시 복구
+	await physics_frame
+	pm.try_place_from_hit(floor_hit, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit(wall_hit, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	var opened_f := false
+	for _i in 5:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(cube):
+			opened_f = true
+			break
+	check(opened_f, "(f) 문턱 이탈 전 문턱 예외 열림")
+	cube.global_position = Vector3(6.0, 0.9, 6.0)
+	cube.linear_velocity = Vector3.ZERO
+	await physics_frame
+	await physics_frame
+	check(pm.blue_portal.aperture_open_count() == 0 and cube.get_collision_exceptions().is_empty(), "(f) 문턱 바깥으로 이탈하면 예외 즉시 복구", str(cube.get_collision_exceptions()))
+	pm.clear_all()
+
+
+func _test_v120_velocity_angle_and_camera_fidelity() -> void:
+	print("  [22-4] 텔레포트 물리 충실화: 최소 속도 제거 · 각속도 변환 · 수직 시선/롤 0")
+	var floor_xf := Transform3D(PortalMathRef.build_portal_basis(Vector3.UP, Vector3(0, 0, -1)), Vector3(0, 0, 0))
+	var wall_xf := Transform3D(PortalMathRef.build_portal_basis(Vector3(0, 0, 1)), Vector3(0, 4, -10))
+	var ceil_xf := Transform3D(PortalMathRef.build_portal_basis(Vector3.DOWN, Vector3(0, 0, -1)), Vector3(0, 10, 0))
+	var zero := PortalMathRef.transform_through_portals(Vector3(0, 0, 0), Vector3.ZERO, Vector3(0, 0, -1), Vector3.UP, floor_xf, wall_xf, 1.0, 1.0, 1.0)
+	check((zero["velocity"] as Vector3).length() < 0.0001, "정지(0 m/s) 물체 통과 후에도 속도 0(최소 속도 2.4 강제 가산 제거)", str(zero["velocity"]))
+	var slow := PortalMathRef.transform_through_portals(Vector3(0, 0, 0), Vector3(0, -0.1, 0), Vector3(0, 0, -1), Vector3.UP, floor_xf, wall_xf, 1.0, 1.0, 1.0)
+	var slow_v: Vector3 = slow["velocity"]
+	check(absf(slow_v.length() - 0.1) < 0.001 and slow_v.z > 0.099, "0.1 m/s 진입 → 출구 0.1 m/s(+Z) 그대로 보존", str(slow_v))
+	var drop := PortalMathRef.transform_through_portals(Vector3(0, 0, 0), Vector3(0, -16.0, 0), Vector3(0, 0, -1), Vector3.UP, floor_xf, wall_xf, 1.0, 1.0, 1.0)
+	var drop_v: Vector3 = drop["velocity"]
+	check(absf(drop_v.length() - 16.0) < 0.001 and absf(drop_v.z - 16.0) < 0.001, "낙하 16 m/s(√(2gh), h=6.4m) → 벽 수평 16 m/s 운동량 크기 보존", str(drop_v))
+	var in_ang := Vector3(0.0, 6.0, 2.0)
+	var expected_ang: Vector3 = wall_xf.basis * (PortalMathRef.FLIP_Y * (floor_xf.basis.transposed() * in_ang))
+	var ang := PortalMathRef.transform_through_portals(Vector3(0, 0, 0), Vector3(0, -3, 0), Vector3(0, 0, -1), Vector3.UP, floor_xf, wall_xf, 1.0, 1.0, 1.0, in_ang)
+	var out_ang: Vector3 = ang["angular_velocity"]
+	check(out_ang.distance_to(expected_ang) < 0.001 and absf(out_ang.length() - in_ang.length()) < 0.001, "큐브 angular_velocity를 포탈 회전 행렬로 변환·크기 보존", "out=%s" % str(out_ang))
+	var w2f := PortalMathRef.transform_through_portals(Vector3(0, 2, -10), Vector3(0, 0, -10), Vector3(0, 0, -1), Vector3.UP, wall_xf, floor_xf, 1.0, 1.0, 1.0)
+	check(absf(float(w2f["pitch"])) > deg_to_rad(85.0), "벽→바닥: 수평 진입 시선이 위(+Y)로 그대로 통과(수평 꺾임 제거)", "pitch=%.1f°" % rad_to_deg(float(w2f["pitch"])))
+	check(absf(float(w2f["roll_impulse"])) < 0.0001, "카메라 롤 임펄스 0°(과도한 ±40° 롤 제거)")
+	var f2c := PortalMathRef.transform_through_portals(Vector3(0, 0, 0), Vector3(0, -12, 0), Vector3(0, -1, 0), Vector3.UP, floor_xf, ceil_xf, 1.0, 1.0, 1.0)
+	check(absf(float(f2c["pitch"])) > deg_to_rad(85.0) and absf(float(f2c["pitch"])) <= deg_to_rad(89.01), "바닥→천장: 아래를 보며 낙하해도 수직 시선 유지(±89° 짐벌 한도)", "pitch=%.1f°" % rad_to_deg(float(f2c["pitch"])))
+	check((f2c["gravity_dir"] as Vector3).is_equal_approx(Vector3.DOWN), "중력 방향은 통과 후에도 월드 -Y로 복구")
+
+	# 실제 큐브 텔레포트: 선속도 0.2 m/s 보존(+법선 변환), angular_velocity 변환 유지, sleeping=false
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await physics_frame
+	var floor_block: StaticBody3D = _find_floor_block(chamber)
+	var top_y: float = floor_block.global_position.y + (floor_block.get_meta("surface_size") as Vector3).y * 0.5
+	pm.try_place_from_hit({"collider": floor_block, "position": Vector3(1.5, top_y, 1.5), "normal": Vector3.UP}, Vector3(0, 0, -1), PortalNodeRef.PortalColor.BLUE, 1.0)
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	pm.try_place_from_hit({"collider": surf_r, "position": Vector3(7.0, 1.5, 1.5), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	await physics_frame
+	var cube: GrabbableCube = CubeRef.new()
+	cube.setup("v120_ang", Vector3(1.5, 0.9, 1.5), 1.0, 10.0, "cube", "world_prop")
+	_spawn(cube)
+	await physics_frame
+	cube.global_position = Vector3(1.5, 0.9, 1.5)
+	cube.linear_velocity = Vector3(0, -0.2, 0)
+	cube.angular_velocity = Vector3(0, 6.0, 0)
+	var did_tp: bool = pm.blue_portal.teleport_body_now(cube)
+	check(did_tp, "바닥(블루)→벽(오렌지) 큐브 teleport_body_now 성공")
+	check(cube.linear_velocity.distance_to(Vector3(-0.2, 0, 0)) < 0.02, "큐브 선속도 0.2 m/s 보존·출구 법선(-X) 방향 변환(2.4 가산 없음)", str(cube.linear_velocity))
+	var exp_ang_live: Vector3 = pm.orange_portal.global_transform.basis * (PortalMathRef.FLIP_Y * (pm.blue_portal.global_transform.basis.transposed() * Vector3(0, 6.0, 0)))
+	check(cube.angular_velocity.distance_to(exp_ang_live) < 0.05 and absf(cube.angular_velocity.length() - 6.0) < 0.05, "큐브 angular_velocity 변환 후 크기 6 유지", "ang=%s exp=%s" % [str(cube.angular_velocity), str(exp_ang_live)])
+	check(not cube.sleeping, "스케일·텔레포트 후 큐브 sleeping=false")
+
+
+func _test_v120_bump_placement() -> void:
+	print("  [22-5] Portal 2식 다단계 Bump 배치 보정: 모서리·인접 포탈 밀어내기·최대 변위 거부")
+	var wall_xf := Transform3D(Basis.IDENTITY, Vector3(0, 3, -5))
+	var wall_size := Vector3(6.0, 6.0, 0.5)
+	var n := Vector3(0, 0, 1)
+	var face := Vector3(0, 3, -4.75)
+	var fit_corner := PortalMathRef.search_surface_fit(Vector3(2.9, 5.8, -4.75), n, wall_xf, wall_size, 1.0, Vector3.UP, [])
+	check(bool(fit_corner.get("valid", false)) and bool(fit_corner.get("nudged", false)), "모서리 조준 1.0x: 유효 영역 안쪽으로 Bump 성공", str(fit_corner.get("reason", "")))
+	var cp: Vector3 = fit_corner.get("position", Vector3.ZERO)
+	check(cp.x + 0.725 <= 3.0 - 0.04 + 0.003 and cp.y + 1.125 <= 6.0 - 0.04 + 0.003 and cp.z > -4.73, "모서리 보정 위치가 표면 경계 여유(4cm) 안쪽 + 표면 앞 2.5cm", str(cp))
+
+	var existing: Array = [
+		{"position": face + Vector3(1.0, 1.0, 0.025), "normal": n, "scale": 0.5},
+		{"position": face + Vector3(1.8, 2.0, 0.025), "normal": n, "scale": 0.5},
+	]
+	var fit_bump := PortalMathRef.search_surface_fit(face + Vector3(1.5, 1.5, 0.0), n, wall_xf, wall_size, 0.5, Vector3.UP, existing)
+	check(bool(fit_bump.get("valid", false)) and int(fit_bump.get("bump_iterations", 0)) >= 2, "두 기존 포탈 사이 조준: 다단계 Bump(2회 이상 반복)로 유효 위치", "valid=%s iter=%d reason=%s" % [str(fit_bump.get("valid")), int(fit_bump.get("bump_iterations", 0)), str(fit_bump.get("reason", ""))])
+	var bp: Vector3 = fit_bump.get("position", Vector3.ZERO)
+	var bu := bp.x - face.x
+	var bv := bp.y - face.y
+	var sep_a_ok := absf(bu - 1.0) >= 0.785 - 0.002 or absf(bv - 1.0) >= 1.185 - 0.002
+	var sep_b_ok := absf(bu - 1.8) >= 0.785 - 0.002 or absf(bv - 2.0) >= 1.185 - 0.002
+	check(sep_a_ok and sep_b_ok and bool(fit_bump.get("nudged", false)), "Bump 결과가 두 기존 포탈과 폭/높이+여유(0.06m) 이상 이격", "u=%.3f v=%.3f" % [bu, bv])
+
+	var left_panel_xf := Transform3D(Basis.IDENTITY, Vector3(-6.85, 2.6, 3.2))
+	var left_panel_size := Vector3(0.3, 5.0, 5.4)
+	var left_face := Vector3(-6.7, 2.6, 3.2)
+	var left_right := Vector3(0, 0, -1)
+	var left_up := Vector3(0, 1, 0)
+	var fit_far := PortalMathRef.search_surface_fit(
+		left_face + left_right * 1.9 + left_up * 1.3,
+		Vector3(1, 0, 0),
+		left_panel_xf,
+		left_panel_size,
+		1.0,
+		Vector3.UP,
+		[{"position": left_face + left_right * 1.5 + left_up * 1.0 + Vector3(1, 0, 0) * 0.025, "normal": Vector3(1, 0, 0), "scale": 1.0}]
+	)
+	check(not bool(fit_far.get("valid", true)) and str(fit_far.get("reason", "")).find("범위") >= 0, "최대 Bump 변위(√((w²+h²)/2)×0.9) 밖이면 정상 거부", str(fit_far.get("reason", "")))
+
+	# 매니저 통합: 같은 벽 같은 지점에 두 번째 포탈 → 즉시 실패 대신 Bump 후 설치 성공
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await physics_frame
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var hit_a := {"collider": surf_r, "position": Vector3(7.0, 2.6, 3.0), "normal": Vector3(-1, 0, 0)}
+	var place_a: Dictionary = pm.try_place_from_hit(hit_a, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	check(bool(place_a.get("valid", false)), "기준 포탈(블루 1.0x) 설치", str(place_a.get("reason", "")))
+	var hit_same := {"collider": surf_r, "position": Vector3(7.0, 2.6, 3.0), "normal": Vector3(-1, 0, 0)}
+	var eval_b: Dictionary = pm.evaluate_hit(hit_same, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(eval_b.get("valid", false)) and bool(eval_b.get("nudged", false)) and int(eval_b.get("bump_iterations", 0)) >= 1, "기존 포탈과 겹치는 조준: 즉시 실패 대신 Bump로 유효 위치 확보", str(eval_b.get("reason", "")))
+	var pb: Vector3 = pm.blue_portal.global_position
+	var po: Vector3 = eval_b.get("position", Vector3.ZERO)
+	var sep_dist := Vector2(po.z - pb.z, po.y - pb.y).length()
+	check(sep_dist >= 1.5 and not PortalMathRef.portals_overlap(po, Vector3(-1, 0, 0), 1.0, pb, Vector3(-1, 0, 0), 1.0), "새 포탈이 기존 포탈에서 폭+여유(≥1.5m) 이격", "dist=%.2f" % sep_dist)
+	pm.update_ghost_preview(true, eval_b, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(pm.last_ghost_nudged, "고스트 미리보기 밀려 붙음 상태 표시")
+	pm.hide_ghost_preview()
+	var place_b: Dictionary = pm.try_place_from_hit(hit_same, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(place_b.get("valid", false)) and pm.both_active(), "Bump된 위치에 두 번째 포탈 설치 성공(2/2)")
+	check(pm.orange_portal.host_blocks.has(surf_r), "Bump 설치 포탈도 호스트 블록 등록")
+
+
+func _test_v120_held_cube_through_portal() -> void:
+	print("  [22-6] 큐브 들고 포탈 통과: 문턱 예외로 함께 넘어와 출구 hold_point 유지")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	var player: PlayerController = _spawn(PlayerRef.new())
+	await physics_frame
+	var surf_l: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var surf_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	pm.try_place_from_hit({"collider": surf_l, "position": Vector3(-7.0, 1.4, 7.0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	pm.try_place_from_hit({"collider": surf_r, "position": Vector3(7.0, 1.4, 7.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(pm.both_active(), "좌/우 벽 1.0x 포탈 연결")
+	player.reset_at(Vector3(-4.3, 0.05, 7.0), 90.0, 1.0)
+	player.controls_enabled = true
+	player.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	var hp: Vector3 = player.hold_point.global_position
+	var cube: GrabbableCube = CubeRef.new()
+	cube.setup("v120_held", hp, 1.0, 10.0, "cube", "world_prop")
+	_spawn(cube)
+	await physics_frame
+	cube.set_held(true)
+	player.held_cube = cube
+	cube.global_position = player.hold_point.global_position
+	cube.linear_velocity = Vector3.ZERO
+	cube.angular_velocity = Vector3.ZERO
+	await physics_frame
+	check(cube.is_held and player.held_cube == cube and absf(cube.cube_scale - 1.0) < 0.01, "플레이어가 1.0x 큐브를 들고 출발(held=true)")
+	var tp_results: Array = []
+	pm.entity_teleported.connect(func(b, _from_p, _to_p, r): tp_results.append({"body": b, "res": r}))
+	var cube_aperture := false
+	var cube_exception := false
+	var cube_deep_inside := false
+	var player_aperture := false
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 150:
+		await physics_frame
+		if not tp_results.is_empty():
+			break
+		if pm.blue_portal.is_aperture_open_for(cube):
+			cube_aperture = true
+			if cube.get_collision_exceptions().has(surf_l):
+				cube_exception = true
+			if cube.global_position.x < pm.blue_portal.global_position.x - 0.4:
+				cube_deep_inside = true
+		if pm.blue_portal.is_aperture_open_for(player):
+			player_aperture = true
+	player.virtual_move = Vector2.ZERO
+	check(cube_aperture and cube_exception, "들고 있는 큐브도 문턱 충돌 예외 적용(벽에 막히지 않음)")
+	check(cube_deep_inside, "큐브가 벽 포탈 평면 안쪽 0.4m 이상 함께 들어감", "cube_x=%.2f" % cube.global_position.x)
+	check(player_aperture, "플레이어도 같은 문턱 예외로 벽 포탈 통과")
+	check(tp_results.size() == 1 and tp_results[0]["body"] == player, "플레이어 텔레포트 발생", "count=%d" % tp_results.size())
+	check(cube.is_held and player.held_cube == cube, "통과 후에도 큐브를 들고 있음(놓치지 않음)")
+	check(cube.global_position.x > 4.0 and player.global_position.x > 5.0, "플레이어와 큐브가 함께 출구(오른쪽 벽)로 이동", "player_x=%.2f cube_x=%.2f" % [player.global_position.x, cube.global_position.x])
+	var hold_err: float = cube.global_position.distance_to(player.hold_point.global_position)
+	check(hold_err < 0.25, "큐브가 출구 카메라 앞 hold_point에 유지", "err=%.3f" % hold_err)
+	check(not pm.blue_portal.is_aperture_open_for(cube) and not cube.get_collision_exceptions().has(surf_l), "통과 직후 큐브의 입구 문턱 예외 복구")
+
+	# 비율 변환 동반: 1.0x 입구 → 2.0x 출구 → 플레이어·큐브 모두 2.0x
+	pm.clear_all()
+	player.reset_at(Vector3(-4.5, 0.05, 7.0), 90.0, 1.0)
+	player.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	var r1: Dictionary = pm.try_place_from_hit({"collider": surf_l, "position": Vector3(-7.0, 1.4, 7.0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r2: Dictionary = pm.try_place_from_hit({"collider": surf_r, "position": Vector3(7.0, 3.5, 7.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 2.0)
+	check(bool(r1.get("valid", false)) and bool(r2.get("valid", false)) and pm.both_active(), "1.0x 입구 + 2.0x 출구 포탈 설치", "%s / %s" % [str(r1.get("reason", "")), str(r2.get("reason", ""))])
+	cube.set_held(true)
+	player.held_cube = cube
+	cube.global_position = player.hold_point.global_position
+	cube.linear_velocity = Vector3.ZERO
+	cube.angular_velocity = Vector3.ZERO
+	await physics_frame
+	var did_tp: bool = pm.blue_portal.teleport_body_now(player)
+	check(did_tp and absf(player.entity_scale - 2.0) < 0.01 and absf(cube.cube_scale - 2.0) < 0.01, "큐브 들고 통과 시 플레이어 2.0x · 큐브 2.0x 비율 변환", "player=%.2f cube=%.2f" % [player.entity_scale, cube.cube_scale])
+	check(cube.is_held and player.held_cube == cube and absf(cube.mass - 10.0) < 0.01, "비율 변환 후에도 들고 있는 상태 유지 · 큐브 무게 불변(10kg)")
+	var hold_err2: float = cube.global_position.distance_to(player.hold_point.global_position)
+	check(hold_err2 < 0.05, "2.0x 출구의 새 hold_point로 큐브 즉시 이동", "err=%.3f" % hold_err2)
 

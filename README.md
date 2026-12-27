@@ -1,9 +1,9 @@
-# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.1.2 — 1인칭 3D + 창작모드
+# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.2.0 — 1인칭 3D + 창작모드
 
 **색 통일 포탈의 크기 비율(`0.5x ~ 2.0x`)**에 따라 통과한 플레이어·사물의 **크기·이동속도·점프력**이 물리적으로 변환되는 **진짜 1인칭 3D 퍼즐 게임**입니다. (무게 `kg`는 포탈 통과 시 불변)
 
 - 엔진: **Godot 4.7.2** (GDScript · 3D `CharacterBody3D` + `Camera3D` + 거리 LOD `SubViewport` 포탈 투과 · GL Compatibility)
-- 버전: **v1.1.2** — **포탈 색 통일 & 기본 벽/바닥/천장/플랫폼 포탈 가능 · 큐브 바로 밑 바닥 스냅 설치 · 바닥 포탈 진입 수정 · 바라보는 포탈만 Q 회수** + v1.1.1 기능 전체 유지
+- 버전: **v1.2.0** — **진짜 뚫림(호스트 문턱 충돌 예외) · 텔레포트 물리 충실화(속도/각속도 보존·큐브 들고 통과·자연 시선) · Portal 2식 다단계 Bump 배치 보정** + v1.1.2 기능 전체 유지
 - 플랫폼: **Windows 64비트 EXE** · **Android APK (디버그 서명)** — GitHub Actions 자동 검증·빌드·릴리스
 - 기존 2D/2.5D 사이드뷰 버전(`v0.1.0 ~ v0.3.0`)은 Git 태그 `v0.3.0` 및 [`docs/legacy-2d/`](docs/legacy-2d/README.md)에 보존되어 있습니다.
 
@@ -46,6 +46,18 @@
 - **좌측 가상 스틱** 이동 · **우측 영역 드래그** 시점 회전
 - **우측 버튼**: 포탈(통일) · 배율 · `Q` 회수(바라보는 포탈만) · `F` 잡기/던지기 · `C` 앉기 토글 · 점프 · `Tab` 정보 · `X` 스킬 트리 · 리셋 · 메뉴
 - Android 첫 실행은 안정성을 위해 **안전 모드(`SubViewport OFF`, `MSAA 0`)**로 시작하며 설정 메뉴에서 자유롭게 전환할 수 있습니다.
+
+---
+
+## v1.2.0 진짜 뚫림 · 물리 충실화 · Bump
+
+- **호스트 콜라이더 "진짜 뚫림"(Collision Exception Aperture)**: 연결된 두 포탈이 활성일 때, 문턱(aperture) 안으로 들어온 플레이어·큐브에 그 포탈이 붙은 호스트 벽/바닥 `StaticBody3D`와의 충돌 예외를 겁니다. 벽 포탈은 몸 중심이 평면 안쪽 6cm 이상 들어간 뒤 텔레포트하고, 바닥 포탈 위 큐브는 실제로 아래로 낙하한 뒤 빠져나옵니다.
+- **예외 안전 복구**: `Q` 회수 · 포탈 교체 · 연결 비활성 · `clear_all`/리셋 · 문턱 밖 이탈 · 텔레포트 직후에 충돌 예외를 100% 복구합니다. 예외가 열린 채 맵 밖(아래)으로 이탈하면 직전 안전 위치로 복구합니다.
+- **텔레포트 물리 충실화**: 출구 최소 속도 `2.4 m/s` 강제 가산을 제거해 속도 크기를 그대로 보존(정지→정지, 0.1m/s→0.1m/s, 낙하 16m/s→벽 수평 16m/s). 큐브 `angular_velocity`도 포탈 회전 행렬로 변환합니다.
+- **자연스러운 시선 복구**: 수직 시선을 수평으로 꺾던 보정과 ±40° 롤 임펄스를 제거하고 ±89° 짐벌 한도만 두어 벽↔바닥 통과 시 월드 UP으로 자연스럽게 Re-upright 됩니다.
+- **큐브 들고 포탈 통과**: `held=true` 큐브도 문턱 충돌 예외를 받아 벽에 막히지 않고 함께 통과하며, 출구의 새 `hold_point`로 이동하고 비율만큼 크기가 변합니다(무게 불변 유지).
+- **Portal 2식 다단계 Bump 배치**: 모서리·다른 포탈 인접 조준 시 경계 여유(4cm) 클램프 + 기존 포탈 밀어내기를 최대 6회 반복합니다. 최대 변위 `√((w²+h²)/2)×0.9`를 넘으면 정상 거부합니다. 고스트/HUD에 "밀려 붙음"을 표시합니다.
+- **유지된 v1.1.2 사양**: 대부분의 벽·바닥·플랫폼 `portalable`, 유리·보안 게이트 차단/유리 투과 조준, 무거운 큐브 밑 바닥 스냅, 통일 시안색 `#3ec8ff`, HUD `포탈 0/2 · 1/2 · 2/2`, 조준 `Q` 1개 회수, `F1`/`Tab`/`X`, 크래시 로거, 7m LOD.
 
 ---
 
@@ -93,9 +105,9 @@ scripts/
     custom_stage_store.gd         user://custom_stages/ 및 res://levels/custom/ CRUD
     creative_editor.gd            1인칭 Noclip 비행 에디터·그리드 스냅·Undo/Redo
   portal/
-    portal_math.gd                3D 포탈 기저·무게 불변 스케일·재귀 1·배율 시야 near_clip 수학
-    portal_node.gd                7m 거리 LOD SubViewport + 발광 볼텍스 폴백 + 안전 회수
-    portal_manager.gd             통일 포탈 관리·조준 Q 회수·고스트 프리뷰·저FPS 자동 폴백
+    portal_math.gd                3D 포탈 기저·무게 불변 스케일·재귀 1·배율 시야 near_clip·다단계 Bump 수학
+    portal_node.gd                7m 거리 LOD SubViewport + 문턱 충돌 예외 + 발광 볼텍스 폴백 + 안전 회수
+    portal_manager.gd             통일 포탈 관리·Bump 배치·조준 Q 회수·고스트 프리뷰·저FPS 자동 폴백
   player/
     player_controller.gd          1인칭 CharacterBody3D (뷰모델 제거·앉기/달리기·잡기/던지기·노클립/무적)
   objects/
@@ -107,10 +119,10 @@ scripts/
     ui_theme.gd / hud.gd / menu.gd / touch_controls.gd / editor_ui.gd
     crash_dialog.gd / debug_overlay.gd / dev_panel.gd
 tests/
-  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (344 checks)
+  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (424 checks)
 docs/
   legacy-2d/                      v0.1.0~v0.3.0 2D 버전 기록
-  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md
+  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md / v1.2.0.md
 ```
 
 ---
@@ -129,5 +141,5 @@ godot --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk
 
 ## 다운로드 · 라이선스
 
-- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.1.2-win64.exe` 또는 `PortalPuzzle-v1.1.2-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
+- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.2.0-win64.exe` 또는 `PortalPuzzle-v1.2.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
 - 외부 CC0/OFL 에셋 출처는 [`CREDITS.md`](CREDITS.md)를 참고하세요.

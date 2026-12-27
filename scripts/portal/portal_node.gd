@@ -1,12 +1,14 @@
 class_name PortalNode
 extends Node3D
-## 3D 포탈 인스턴스 (v1.1.2: 두 슬롯 모두 단일 통일 색 #3ec8ff).
+## 3D 포탈 인스턴스 (v1.2.0: 호스트 콜라이더 문턱 예외 "진짜 뚫림" + 평면 통과 판정 + 통일 색 #3ec8ff).
 ## - 재귀 깊이 1 제한 (레이어 1 월드 / 레이어 2 포탈 표면 분리)
 ## - 거리 기반 LOD (기본 7m): 멀거나 프러스텀/벽 뒤면 발광 볼텍스 + UPDATE_DISABLED(부하 0), 진입 시 0.4초 열림 연출 + SubViewport 활성
 ## - 배율 시야 보정: 출구 배율 기준 near clip/최소 이격 보정 + 작은 출구(0.1x~0.5x) 최소 해상도 보장
 ## - 물리 판정(Area3D)은 LOD 상태와 무관하게 항상 동일 작동, 회수(Q) 시 통과 중 물체 안전 배출
 ## - v1.1.2: 바닥/천장 포탈은 몸 중심이 아니라 발/머리 기준(침입 좌표 p)으로 판정 → 서 있기만 해도 진입
 ## - v1.1.2: 출구 포탈은 물체가 트리거 밖으로 빠져나갈 때까지 재진입 잠금(바닥→바닥 왕복 방지)
+## - v1.2.0: 문턱(aperture) 안으로 들어온 플레이어/큐브에 호스트 StaticBody3D 충돌 예외를 걸어 벽·바닥을 진짜로 뚫고
+##   평면을 통과(p <= -CROSS_PLANE_DEPTH)하면 텔레포트한다. 해제(Q)·교체·비활성·이탈·리셋·낙하 이탈 시 예외를 100% 복구한다.
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 
@@ -16,6 +18,14 @@ const LOD_OPEN_DURATION := 0.4
 const MAX_RECURSION_DEPTH := 1
 ## v1.1.2: 색 구분 제거 — 모든 포탈이 같은 선명한 시안색을 쓴다.
 const UNIFIED_ACCENT_COLOR := Color("#3ec8ff")
+## v1.2.0: 문턱(호스트 충돌 예외) 관련 상수
+const HOST_GROUP := "portal_host_blocks"
+const CROSS_PLANE_DEPTH := 0.06       # 몸 중심/발/머리가 포탈 평면 안쪽으로 이만큼 들어오면 통과
+const APERTURE_BACK_LIMIT := 1.2      # 일반 바디가 문턱 예외를 유지하는 최대 깊이(뒤쪽)
+const APERTURE_BACK_LIMIT_HELD := 8.0 # 들고 있는 큐브는 플레이어가 넘어갈 때까지 깊이 들어가도 예외 유지
+const APERTURE_CONTACT_MARGIN := 0.08 # 호스트 표면에 닿기 전에 미리 예외를 연다
+const APERTURE_FALL_RECOVERY_Y := -10.0 # 예외 중 맵 밖으로 추락하면 직전 안전 위치로 복구(최저 바닥 -6m 보다 아래)
+const APERTURE_EJECT_PUSH := 0.35
 
 signal body_teleported(body: Node3D, from_portal: PortalNode, to_portal: PortalNode, result: Dictionary)
 signal body_blocked_too_large(body: Node3D, entity_scale: float, portal_scale: float)
@@ -51,6 +61,14 @@ var _pulse_time: float = 0.0
 var _cooldowns: Dictionary = {}
 var _tracked_bodies: Dictionary = {}
 var _exit_locked: Dictionary = {}
+## v1.2.0: 포탈이 붙은 호스트 StaticBody3D 목록과 문턱 충돌 예외 상태
+var host_blocks: Array[StaticBody3D] = []
+var _aperture_bodies: Dictionary = {}      # instance_id -> true (이 포탈 문턱 예외가 열린 바디)
+var _aperture_safe_pos: Dictionary = {}    # instance_id -> Vector3 (문턱 진입 전 마지막 안전 위치)
+var _aperture_last_p: Dictionary = {}      # instance_id -> float (마지막 침입 깊이 p)
+var last_aperture_open_count: int = 0
+var last_teleport_p: float = 0.0            # 마지막 평면 통과 텔레포트 직전 침입 깊이 p (음수 = 평면 안쪽)
+var last_teleport_body_id: int = 0
 
 
 func _init(p_color: int = PortalColor.BLUE) -> void:
@@ -66,6 +84,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_clear_all_apertures(false)
 	_release_subviewport()
 
 
@@ -235,7 +254,9 @@ static func _add_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3
 	st.add_vertex(p3)
 
 
-func place(pos: Vector3, basis: Basis, p_scale: float) -> void:
+func place(pos: Vector3, basis: Basis, p_scale: float, seed_hosts: Array = []) -> void:
+	_clear_all_apertures(true)
+	host_blocks.clear()
 	portal_scale = clampf(p_scale, PortalMathRef.MIN_PORTAL_SCALE, PortalMathRef.MAX_PORTAL_SCALE)
 	global_transform = Transform3D(basis.orthonormalized(), pos)
 	is_placed = true
@@ -245,11 +266,14 @@ func place(pos: Vector3, basis: Basis, p_scale: float) -> void:
 	_tracked_bodies.clear()
 	_cooldowns.clear()
 	_exit_locked.clear()
+	_set_host_blocks(seed_hosts)
 	_rebuild_geometry()
 	_refresh_render_mode()
 
 
 func clear_portal() -> void:
+	_clear_all_apertures(false)
+	host_blocks.clear()
 	is_placed = false
 	visible = false
 	lod_open_progress = 0.0
@@ -260,6 +284,138 @@ func clear_portal() -> void:
 	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_refresh_render_mode()
+
+
+## v1.2.0: 문턱 충돌 예외 상태 조회/집계 (테스트·디버그용)
+func is_aperture_open_for(body: Node3D) -> bool:
+	return body != null and _aperture_bodies.has(body.get_instance_id())
+
+
+func aperture_open_count() -> int:
+	return _aperture_bodies.size()
+
+
+func _set_host_blocks(seed_hosts: Array) -> void:
+	host_blocks.clear()
+	for h in seed_hosts:
+		if h is StaticBody3D and is_instance_valid(h) and not host_blocks.has(h):
+			host_blocks.append(h)
+	_discover_host_blocks()
+
+
+## 포탈 평면 바로 뒤(호스트 표면)의 얇은 슬래브와 겹치는 같은 평면·이웃 portalable 블록을 호스트로 등록한다.
+func _discover_host_blocks() -> void:
+	if not is_inside_tree():
+		return
+	var dim := PortalMathRef.portal_dimensions(portal_scale)
+	var probe_local := AABB(Vector3(-dim.x * 0.5, -dim.y * 0.5, -0.14), Vector3(dim.x, dim.y, 0.12))
+	var probe_world := _aabb_to_world(global_transform, probe_local)
+	for node in get_tree().get_nodes_in_group(HOST_GROUP):
+		if not (node is StaticBody3D) or not is_instance_valid(node):
+			continue
+		var sb: StaticBody3D = node
+		if host_blocks.has(sb):
+			continue
+		if not bool(sb.get_meta("portalable", false)):
+			continue
+		var sz: Vector3 = sb.get_meta("surface_size", Vector3(2.0, 2.0, 0.5))
+		var block_world := _aabb_to_world(sb.global_transform, AABB(-sz * 0.5, sz))
+		if probe_world.intersects(block_world):
+			host_blocks.append(sb)
+
+
+static func _aabb_to_world(xf: Transform3D, aabb: AABB) -> AABB:
+	var mn := aabb.position
+	var mx := aabb.end
+	var out := AABB()
+	var first := true
+	for i in 8:
+		var corner := Vector3(mx.x if (i & 1) != 0 else mn.x, mx.y if (i & 2) != 0 else mn.y, mx.z if (i & 4) != 0 else mn.z)
+		var w := xf * corner
+		if first:
+			out = AABB(w, Vector3.ZERO)
+			first = false
+		else:
+			out = out.expand(w)
+	return out
+
+
+func _open_aperture_for(body: Node3D) -> void:
+	if not (body is PhysicsBody3D) or not is_inside_tree():
+		return
+	if host_blocks.is_empty():
+		_discover_host_blocks()
+	if host_blocks.is_empty():
+		return
+	var pb: PhysicsBody3D = body
+	var id := body.get_instance_id()
+	for h in host_blocks:
+		if h != null and is_instance_valid(h):
+			pb.add_collision_exception_with(h)
+	_aperture_bodies[id] = true
+	if not _aperture_safe_pos.has(id):
+		_aperture_safe_pos[id] = body.global_position
+	last_aperture_open_count = _aperture_bodies.size()
+
+
+## 이 포탈 문턱에 열려 있는 특정 바디의 충돌 예외를 즉시 복구한다.
+func release_aperture_for(body: Node3D) -> void:
+	if body == null or not is_instance_valid(body):
+		return
+	var id := body.get_instance_id()
+	if not _aperture_bodies.has(id):
+		return
+	_release_aperture(id)
+	last_aperture_open_count = _aperture_bodies.size()
+
+
+func _release_aperture(id: int) -> void:
+	_aperture_bodies.erase(id)
+	_aperture_safe_pos.erase(id)
+	_aperture_last_p.erase(id)
+	var inst: Object = instance_from_id(id)
+	if inst == null or not is_instance_valid(inst) or not (inst is PhysicsBody3D):
+		return
+	var pb: PhysicsBody3D = inst
+	for h in host_blocks:
+		if h != null and is_instance_valid(h):
+			pb.remove_collision_exception_with(h)
+
+
+## 문턱 예외를 모두 복구한다. eject=true면 문턱 안 바디를 호스트 밖(포탈 앞쪽)으로 안전 배출한다.
+func _clear_all_apertures(eject := false) -> void:
+	if _aperture_bodies.is_empty():
+		_aperture_safe_pos.clear()
+		_aperture_last_p.clear()
+		last_aperture_open_count = 0
+		return
+	var nrm := global_transform.basis.z.normalized()
+	for id in _aperture_bodies.keys():
+		var inst: Object = instance_from_id(id)
+		if inst is PhysicsBody3D and is_instance_valid(inst):
+			var pb: PhysicsBody3D = inst
+			if eject:
+				_eject_body_from_aperture(pb, nrm)
+			for h in host_blocks:
+				if h != null and is_instance_valid(h):
+					pb.remove_collision_exception_with(h)
+	_aperture_bodies.clear()
+	_aperture_safe_pos.clear()
+	_aperture_last_p.clear()
+	last_aperture_open_count = 0
+
+
+func _eject_body_from_aperture(body: PhysicsBody3D, nrm: Vector3) -> void:
+	if body is CharacterBody3D:
+		(body as CharacterBody3D).global_position += nrm * APERTURE_EJECT_PUSH
+		(body as CharacterBody3D).velocity = Vector3.ZERO
+	elif body is RigidBody3D:
+		(body as RigidBody3D).global_position += nrm * APERTURE_EJECT_PUSH
+		(body as RigidBody3D).linear_velocity = Vector3.ZERO
+		(body as RigidBody3D).angular_velocity = Vector3.ZERO
+		(body as RigidBody3D).sleeping = false
+	elif body is Node3D:
+		(body as Node3D).global_position += nrm * APERTURE_EJECT_PUSH
 
 
 ## 포탈 회수(Q): 통과 중인 물체가 있으면 포탈 바깥 법선 방향으로 안전하게 밀어낸 뒤 제거한다.
@@ -276,9 +432,15 @@ func safe_withdraw() -> int:
 			var inst: Object = instance_from_id(id)
 			if inst is Node3D and is_instance_valid(inst) and not bodies_to_check.has(inst):
 				bodies_to_check.append(inst as Node3D)
+		for id in _aperture_bodies.keys():
+			var inst2: Object = instance_from_id(id)
+			if inst2 is Node3D and is_instance_valid(inst2) and not bodies_to_check.has(inst2):
+				bodies_to_check.append(inst2 as Node3D)
 		for b in bodies_to_check:
 			if b.has_method("get_portal_state"):
 				b.global_position += nrm * 0.65
+				if not _aperture_bodies.has(b.get_instance_id()) and b is RigidBody3D:
+					(b as RigidBody3D).sleeping = false
 				ejected += 1
 	clear_portal()
 	return ejected
@@ -437,14 +599,19 @@ func _physics_process(delta: float) -> void:
 			_exit_locked.erase(id)
 
 	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
+		# v1.2.0: 연결이 끊기거나 포탈이 비활성이 되면 문턱 예외를 즉시 복구·배출한다.
+		_clear_all_apertures(true)
 		return
 
-	# v1.1.2: 포탈이 큐브/플레이어 밑에 새로 설치된 경우처럼 body_entered가 다시 오지 않는 정지 물체도
-	# 매 물리 프레임 겹침 목록을 직접 확인해 놓치지 않는다.
+	# v1.2.0: 문턱(aperture) 충돌 예외 갱신 — 정지 물체도 매 물리 프레임 겹침 목록으로 직접 확인한다.
+	var present: Dictionary = {}
 	if _trigger_area != null and is_instance_valid(_trigger_area):
 		for b in _trigger_area.get_overlapping_bodies():
 			if b is Node3D and b.has_method("get_portal_state"):
-				_tracked_bodies[b.get_instance_id()] = true
+				var bid := b.get_instance_id()
+				_tracked_bodies[bid] = true
+				present[bid] = b
+	_update_apertures(present)
 
 	var to_remove: Array = []
 	for id in _tracked_bodies.keys():
@@ -463,6 +630,97 @@ func _physics_process(delta: float) -> void:
 		_tracked_bodies.erase(id)
 
 
+## v1.2.0: 문턱에 있는 바디의 예외 상태를 갱신한다.
+## - 유효 조건: 연결된 포탈 활성 + 출구 잠금/쿨다운 아님 + 몸집이 포탈에 들어감 + 문턱 사각형 안 + 표면에 닿기 직전~뒤쪽 한도
+## - 문턱 밖/뒤로 이탈, 낙하 이탈 시 즉시 예외 복구(필요하면 호스트 앞으로 빼냄)
+func _update_apertures(present: Dictionary) -> void:
+	var dim := PortalMathRef.portal_dimensions(portal_scale)
+	var max_lat_x := dim.x * 0.55
+	var max_lat_y := dim.y * 0.58
+	var nrm := global_transform.basis.z.normalized()
+	var ids: Array = present.keys()
+	for id in _aperture_bodies.keys():
+		if not ids.has(id):
+			ids.append(id)
+	for id in ids:
+		var body: Node3D = instance_from_id(id) as Node3D
+		var was_open: bool = _aperture_bodies.has(id)
+		if body == null or not is_instance_valid(body) or not body.is_inside_tree() or not body.has_method("get_portal_state"):
+			if was_open:
+				_release_aperture(id)
+			continue
+		var probe := _probe_body(body)
+		var p: float = float(probe["p"])
+		if present.has(id):
+			_aperture_last_p[id] = p
+			if p > float(probe["contact"]) + 0.02:
+				_aperture_safe_pos[id] = body.global_position
+		# 문턱 예외가 열린 채 맵 밖으로 추락 → 직전 안전 위치로 복구
+		if was_open and body.global_position.y < APERTURE_FALL_RECOVERY_Y:
+			var safe: Vector3 = _aperture_safe_pos.get(id, body.global_position + Vector3.UP * 0.5)
+			_release_aperture(id)
+			_cooldowns[id] = 0.4
+			if body is RigidBody3D:
+				(body as RigidBody3D).linear_velocity = Vector3.ZERO
+				(body as RigidBody3D).angular_velocity = Vector3.ZERO
+				(body as RigidBody3D).sleeping = false
+			elif body is CharacterBody3D:
+				(body as CharacterBody3D).velocity = Vector3.ZERO
+			body.global_position = safe
+			continue
+		var should_open := _should_open_aperture(body, probe, max_lat_x, max_lat_y)
+		if should_open and not was_open:
+			_open_aperture_for(body)
+			if not _aperture_safe_pos.has(id):
+				_aperture_safe_pos[id] = body.global_position
+		elif not should_open and was_open:
+			if p < -0.02 and body is PhysicsBody3D:
+				body.global_position += nrm * (-p + 0.03)
+			_release_aperture(id)
+	last_aperture_open_count = _aperture_bodies.size()
+
+
+func _probe_body(body: Node3D) -> Dictionary:
+	var state: Dictionary = body.get_portal_state()
+	var body_pos: Vector3 = state.get("position", body.global_position)
+	var entity_scale: float = float(state.get("scale", 1.0))
+	var body_height: float = float(state.get("height", 1.8 * entity_scale))
+	var half_h := body_height * 0.5
+	var nrm := global_transform.basis.z.normalized()
+	var local := global_transform.basis.transposed() * (body_pos - global_position)
+	var p := local.z
+	if nrm.y > 0.5:
+		p = local.z - half_h
+	elif nrm.y < -0.5:
+		p = -local.z - half_h
+	var radius := float(state.get("radius", maxf(body_height * 0.22, 0.1)))
+	return {
+		"p": p,
+		"x": local.x,
+		"y": local.y,
+		"scale": entity_scale,
+		"height": body_height,
+		"held": bool(state.get("held", false)),
+		"radius": radius,
+		"contact": radius + APERTURE_CONTACT_MARGIN,
+	}
+
+
+func _should_open_aperture(body: Node3D, probe: Dictionary, max_lat_x: float, max_lat_y: float) -> bool:
+	var id := body.get_instance_id()
+	if _exit_locked.has(id) or _cooldowns.has(id):
+		return false
+	if not PortalMathRef.can_entity_fit_portal(float(probe["scale"]), portal_scale):
+		return false
+	if absf(float(probe["x"])) > max_lat_x or absf(float(probe["y"])) > max_lat_y:
+		return false
+	var p: float = float(probe["p"])
+	if p > float(probe["contact"]):
+		return false
+	var back_limit := APERTURE_BACK_LIMIT_HELD if bool(probe["held"]) else APERTURE_BACK_LIMIT
+	return p >= -back_limit
+
+
 func _on_body_entered(body: Node3D) -> void:
 	if not is_placed or linked_portal == null or not is_instance_valid(linked_portal) or not linked_portal.is_placed:
 		return
@@ -472,7 +730,6 @@ func _on_body_entered(body: Node3D) -> void:
 	if _exit_locked.has(id) or _cooldowns.has(id):
 		return
 	_tracked_bodies[id] = true
-	_check_and_teleport(body)
 
 
 func _on_body_exited(body: Node3D) -> void:
@@ -489,7 +746,6 @@ func _check_and_teleport(body: Node3D) -> bool:
 	if bool(state.get("held", false)):
 		return false
 	var body_pos: Vector3 = state.get("position", body.global_position)
-	var body_vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var entity_scale: float = float(state.get("scale", 1.0))
 	var body_height: float = float(state.get("height", 1.8 * entity_scale))
 
@@ -511,15 +767,21 @@ func _check_and_teleport(body: Node3D) -> bool:
 	var thick_tol := maxf(0.45 * entity_scale, 0.32)
 	if p > thick_tol or p < -0.95:
 		return false
-	var approach_vel := body_vel.dot(nrm)
-	if approach_vel > 0.65 and p > 0.12:
-		return false
 
 	if not PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale):
 		emit_signal("body_blocked_too_large", body, entity_scale, portal_scale)
 		register_teleport_cooldown(body, 0.35)
 		return false
 
+	# v1.2.0: 문턱 충돌 예외가 열려 호스트를 실제로 뚫고 평면 안쪽(CROSS_PLANE_DEPTH)까지 들어온 바디만 텔레포트한다.
+	var id := body.get_instance_id()
+	if not _aperture_bodies.has(id):
+		return false
+	if p > -CROSS_PLANE_DEPTH:
+		return false
+
+	last_teleport_p = p
+	last_teleport_body_id = id
 	return teleport_body_now(body)
 
 
@@ -543,10 +805,18 @@ func teleport_body_now(body: Node3D) -> bool:
 		linked_portal.global_transform,
 		portal_scale,
 		linked_portal.portal_scale,
-		entity_scale
+		entity_scale,
+		state.get("angular_velocity", Vector3.ZERO)
 	)
 	register_teleport_cooldown(body, 0.25)
 	linked_portal.register_exit_lock(body, 0.25)
 	body.apply_portal_teleport(res)
+	# v1.2.0: 통과한 바디와 들고 있던 큐브의 입구/출구 문턱 예외를 즉시 정리한다.
+	release_aperture_for(body)
+	linked_portal.release_aperture_for(body)
+	var held_ref: Variant = body.get("held_cube")
+	if held_ref != null and held_ref is Node3D and is_instance_valid(held_ref):
+		release_aperture_for(held_ref as Node3D)
+		linked_portal.release_aperture_for(held_ref as Node3D)
 	emit_signal("body_teleported", body, self, linked_portal, res)
 	return true

@@ -1,6 +1,7 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.1.2 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.2.0 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
 ## - [v1.1.2] 포탈 색 통일 · 기본 벽/바닥/천장/플랫폼 포탈 가능 · 큐브 밑 바닥 스냅 설치 · 바닥 포탈 진입 · 바라보는 포탈만 Q 회수
 ## - [A] CrashReporter 브레드크럼 · 자동 크래시 복구 팝업 · Android 안전 모드
 ## - [B] F1 개발자 패널 (입력 잠금 · 동적 PALETTE 스폰 · 상호작용 테스트) · F3 디버그 오버레이 · F5 핫리로드
@@ -613,7 +614,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.1.2",
+		"app_version": "1.2.0",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
@@ -941,12 +942,14 @@ func _update_portal_skill_preview() -> void:
 		pref_up = Vector3.FORWARD
 	var eval := portal_mgr.evaluate_unified_hit(hit, pref_up.normalized())
 	portal_mgr.update_ghost_preview(true, eval, portal_mgr.resolve_unified_slot(), portal_mgr.selected_scale)
+	var valid_now := bool(eval.get("valid", false))
+	var prefix := "밀려 붙음" if valid_now and bool(eval.get("nudged", false)) else ""
 	hud.update_placement_hud(
 		true,
 		"포탈",
 		portal_mgr.selected_scale,
-		bool(eval.get("valid", false)),
-		str(eval.get("reason", "")),
+		valid_now,
+		prefix if valid_now else str(eval.get("reason", "")),
 		clampf(portal_skill_charge / 0.3, 0.0, 1.0)
 	)
 
@@ -1445,7 +1448,8 @@ func _update_crosshair_feedback() -> void:
 		pref_up = Vector3.FORWARD
 	var eval := portal_mgr.evaluate_unified_hit(_last_aim_hit, pref_up.normalized())
 	if bool(eval.get("valid", false)):
-		hud.set_aim_feedback("portalable", "설치 가능 (%.2fx · 좌클릭/E)" % portal_mgr.selected_scale)
+		var nudged_tag := " · 밀려 붙음" if bool(eval.get("nudged", false)) else ""
+		hud.set_aim_feedback("portalable", "설치 가능 (%.2fx · 좌클릭/E)%s" % [portal_mgr.selected_scale, nudged_tag])
 	else:
 		hud.set_aim_feedback("invalid", str(eval.get("reason", "설치 불가")))
 

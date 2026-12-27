@@ -1,6 +1,7 @@
 class_name PlayerController
 extends CharacterBody3D
-## 진정한 1인칭 3D 플레이어 컨트롤러 (CharacterBody3D + Camera3D) — v1.1.2.
+## 진정한 1인칭 3D 플레이어 컨트롤러 (CharacterBody3D + Camera3D) — v1.2.0.
+## - v1.2.0: 포탈 통과 시 자연스러운 시선(수직 시선 보존·롤 0) + 들고 있는 큐브 동반 통과
 ## - 손·팔·발사기 뷰모델 제거 (순수 1인칭 시점 + 발사 반동/플래시 피드백)
 ## - 앉기/웅크리기(C, 천장 막힘 시 일어나기 보류), 달리기(Shift, 홀드/토글)
 ## - F 물체 잡기/놓기/던지기 + 원래 크기 인벤토리 회수 + 무거운 기물(heavy_prop) 잡기/밀기 거부
@@ -239,14 +240,14 @@ func apply_look_delta(delta_x: float, delta_y: float, is_touch := false) -> void
 	var scale_factor := 0.0085 if is_touch else 0.009
 	yaw -= dx * sens * scale_factor
 	var y_sign := 1.0 if invert_y else -1.0
-	pitch = clampf(pitch + dy * sens * scale_factor * y_sign, deg_to_rad(-84.0), deg_to_rad(84.0))
+	pitch = clampf(pitch + dy * sens * scale_factor * y_sign, deg_to_rad(-89.0), deg_to_rad(89.0))
 	_apply_camera_rotation()
 
 
 func _apply_camera_rotation() -> void:
 	rotation = Vector3(0.0, yaw, 0.0)
 	if head_pivot != null:
-		head_pivot.rotation = Vector3(clampf(pitch + recoil_pitch, deg_to_rad(-86.0), deg_to_rad(86.0)), 0.0, roll_offset)
+		head_pivot.rotation = Vector3(clampf(pitch + recoil_pitch, deg_to_rad(-89.0), deg_to_rad(89.0)), 0.0, roll_offset)
 
 
 func request_jump() -> void:
@@ -550,6 +551,7 @@ func get_portal_state() -> Dictionary:
 		"up": up,
 		"scale": entity_scale,
 		"height": h,
+		"radius": PortalMathRef.BASE_PLAYER_RADIUS * entity_scale,
 		"held": false,
 	}
 
@@ -572,6 +574,26 @@ func apply_portal_teleport(res: Dictionary) -> void:
 	velocity = res.get("velocity", velocity)
 	yaw = float(res.get("yaw", yaw))
 	pitch = float(res.get("pitch", pitch))
+	# v1.2.0: 과도한 롤 보정 제거 — 통과 후 카메라 업벡터는 월드 UP으로 자연 복구된다.
 	roll_offset = float(res.get("roll_impulse", 0.0))
 	gravity_dir = res.get("gravity_dir", Vector3.DOWN)
 	_apply_camera_rotation()
+	_teleport_held_cube_with_player(res)
+
+
+## v1.2.0: 큐브를 들고 포탈을 통과하면 같은 비율로 크기를 바꾸고 출구의 hold_point 앞으로 함께 옮긴다.
+## (들고 있는 큐브는 held=true라 스스로 텔레포트하지 않으므로 플레이어 통과에 동반시킨다.)
+func _teleport_held_cube_with_player(res: Dictionary) -> void:
+	if held_cube == null or not is_instance_valid(held_cube):
+		return
+	var ratio := float(res.get("ratio", 1.0))
+	if held_cube.has_method("set_cube_scale") and held_cube.get("cube_scale") != null:
+		var cs := float(held_cube.get("cube_scale"))
+		held_cube.set_cube_scale(clampf(cs * ratio, PortalMathRef.MIN_ENTITY_SCALE, PortalMathRef.MAX_ENTITY_SCALE))
+	if hold_point != null and is_inside_tree():
+		held_cube.global_position = hold_point.global_position
+	if held_cube is RigidBody3D:
+		var rb: RigidBody3D = held_cube
+		rb.linear_velocity = Vector3.ZERO
+		rb.angular_velocity = Vector3.ZERO
+		rb.sleeping = false

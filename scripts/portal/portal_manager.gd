@@ -1,6 +1,6 @@
 class_name PortalManager
 extends Node3D
-## 포탈 한 쌍을 관리한다 (v1.1.2: 색 통일 · 조준 회수 Q · 통합 설치).
+## 포탈 한 쌍을 관리한다 (v1.2.0: 다단계 Bump 배치 보정 · 문턱 충돌 예외 · 색 통일 · 조준 회수 Q · 통합 설치).
 ## - 색 구분 없이 같은 시안색(#3ec8ff). 내부 슬롯 0(BLUE)/1(ORANGE)는 연결·배율 계산용으로만 유지
 ## - 설치: 빈 슬롯을 먼저 채우고, 둘 다 차 있으면 더 오래된 슬롯을 교체
 ## - 회수(Q): 바라보는(조준한) 포탈 1개만 제거. 안 보고 누르면 아무것도 지우지 않고 안내 사유 반환
@@ -33,6 +33,7 @@ var _last_placed_color: int = PortalNodeRef.PortalColor.BLUE
 
 var _ghost_mesh: MeshInstance3D
 var _ghost_mat: StandardMaterial3D
+var last_ghost_nudged: bool = false
 
 
 func _ready() -> void:
@@ -71,6 +72,7 @@ func update_ghost_preview(show_ghost: bool, eval_result: Dictionary, color: int,
 		return
 	if not show_ghost or eval_result.is_empty():
 		_ghost_mesh.visible = false
+		last_ghost_nudged = false
 		return
 	var valid := bool(eval_result.get("valid", false))
 	var pos: Vector3 = eval_result.get("position", Vector3.ZERO)
@@ -80,13 +82,20 @@ func update_ghost_preview(show_ghost: bool, eval_result: Dictionary, color: int,
 		(_ghost_mesh.mesh as QuadMesh).size = dim
 	_ghost_mesh.global_transform = Transform3D(basis, pos + basis.z * 0.03)
 	# v1.1.2: 슬롯과 무관하게 고스트 미리보기 색 통일
-	_ghost_mat.albedo_color = Color(UNIFIED_PORTAL_COLOR.r, UNIFIED_PORTAL_COLOR.g, UNIFIED_PORTAL_COLOR.b, 0.48) if valid else Color(1.0, 0.35, 0.40, 0.48)
+	# v1.2.0: 코너·기존 포탈을 피해 밀려 붙은 위치면 약간 밝게 보여 "밀려 붙음"을 표시한다.
+	last_ghost_nudged = valid and bool(eval_result.get("nudged", false))
+	if valid:
+		var col := UNIFIED_PORTAL_COLOR.lerp(Color.WHITE, 0.28 if last_ghost_nudged else 0.0)
+		_ghost_mat.albedo_color = Color(col.r, col.g, col.b, 0.62 if last_ghost_nudged else 0.48)
+	else:
+		_ghost_mat.albedo_color = Color(1.0, 0.35, 0.40, 0.48)
 	_ghost_mesh.visible = true
 
 
 func hide_ghost_preview() -> void:
 	if _ghost_mesh != null:
 		_ghost_mesh.visible = false
+	last_ghost_nudged = false
 
 
 func apply_render_config(
@@ -316,29 +325,27 @@ func evaluate_hit(hit: Dictionary, preferred_up: Vector3, color: int, desired_sc
 	var hit_pos: Vector3 = hit.get("position", Vector3.ZERO)
 	var hit_normal: Vector3 = hit.get("normal", Vector3.UP).normalized()
 	var surf_size: Vector3 = col_node.get_meta("surface_size", Vector3(4.0, 4.0, 0.5))
-	var fit := PortalMathRef.validate_surface_fit(
+	# v1.2.0: 다른 포탈은 즉시 실패하지 않고 Bump로 밀어낸다(최대 6회 반복, 최대 변위 초과 시 거부).
+	var other: PortalNode = orange_portal if color == PortalNodeRef.PortalColor.BLUE else blue_portal
+	var existing: Array = []
+	if other != null and other.is_placed:
+		existing.append({
+			"position": other.global_position,
+			"normal": other.global_transform.basis.z.normalized(),
+			"scale": other.portal_scale,
+		})
+	var fit := PortalMathRef.search_surface_fit(
 		hit_pos,
 		hit_normal,
 		col_node.global_transform,
 		surf_size,
 		p_scale,
-		preferred_up
+		preferred_up,
+		existing
 	)
 	if not bool(fit.get("valid", false)):
 		return fit
-
-	var other: PortalNode = orange_portal if color == PortalNodeRef.PortalColor.BLUE else blue_portal
-	if other != null and other.is_placed:
-		if PortalMathRef.portals_overlap(
-			fit["position"],
-			fit["basis"].z,
-			p_scale,
-			other.global_position,
-			other.global_transform.basis.z,
-			other.portal_scale
-		):
-			return {"valid": false, "reason": "다른 포탈과 겹칩니다"}
-
+	fit["host_blocks"] = [col_node]
 	fit["scale"] = p_scale
 	return fit
 
@@ -349,7 +356,7 @@ func try_place_from_hit(hit: Dictionary, preferred_up: Vector3, color: int, desi
 		emit_signal("portal_rejected", color, str(eval.get("reason", "설치 불가")))
 		return eval
 	var target: PortalNode = blue_portal if color == PortalNodeRef.PortalColor.BLUE else orange_portal
-	target.place(eval["position"], eval["basis"], float(eval["scale"]))
+	target.place(eval["position"], eval["basis"], float(eval["scale"]), eval.get("host_blocks", []))
 	_last_placed_color = color
 	var other: PortalNode = orange_portal if color == PortalNodeRef.PortalColor.BLUE else blue_portal
 	if other != null:

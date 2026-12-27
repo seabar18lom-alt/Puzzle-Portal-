@@ -230,13 +230,18 @@ func _physics_process(_delta: float) -> void:
 
 
 func get_portal_state() -> Dictionary:
+	var half := PortalMathRef.BASE_CUBE_SIZE * cube_scale * 0.5
+	# v1.2.0: 회전한 상자도 호스트에 닿기 전에 문턱 예외가 열리도록 외접 반지름 사용
+	var bound_radius := half * (1.41421356 if shape_kind == "cube" else 1.0)
 	return {
 		"position": global_position,
 		"velocity": linear_velocity,
+		"angular_velocity": angular_velocity,
 		"forward": -global_transform.basis.z,
 		"up": Vector3.UP,
 		"scale": cube_scale,
 		"height": PortalMathRef.BASE_CUBE_SIZE * cube_scale,
+		"radius": bound_radius,
 		"held": is_held,
 	}
 
@@ -257,3 +262,7 @@ func apply_portal_teleport(res: Dictionary) -> void:
 	else:
 		global_position = out_pos
 	linear_velocity = res.get("velocity", linear_velocity)
+	# v1.2.0: 포탈 회전(바닥↔벽)을 각속도에도 적용 + 스케일 변경 뒤 잠들지 않게 한다.
+	if res.has("angular_velocity"):
+		angular_velocity = res.get("angular_velocity", angular_velocity)
+	sleeping = false
