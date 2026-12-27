@@ -8,6 +8,7 @@ extends Node3D
 
 const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
 const ChamberBuilderRef = preload("res://scripts/levels/chamber_builder.gd")
+const PresetLibraryRef = preload("res://scripts/editor/preset_library.gd")
 
 signal doc_changed(doc: Dictionary)
 signal palette_changed(index: int, entry: Dictionary)
@@ -51,6 +52,8 @@ var _redo_stack: Array[Dictionary] = []
 var _uid_counter: int = 100
 var _last_ghost_pos: Vector3 = Vector3.ZERO
 var _last_ghost_normal: Vector3 = Vector3(0.0, 0.0, 1.0)
+## v1.4.0: 고정 포탈 고스트가 향하는 해석된 세로 법선 (바닥·천장 조준이어도 항상 수평 법선)
+var _last_ghost_portal_normal: Vector3 = Vector3(0.0, 0.0, 1.0)
 var _last_aimed_uid: String = ""
 
 
@@ -127,12 +130,15 @@ func new_stage(title := "새 창작 테스트룸") -> void:
 	_emit_all_signals()
 
 
-func load_doc(doc: Dictionary, file_path := "") -> void:
+func load_doc(doc: Dictionary, file_path := "", keep_undo := false) -> void:
+	if keep_undo:
+		_push_undo()
+	else:
+		_undo_stack.clear()
+		_redo_stack.clear()
 	stage_doc = SerializerRef.normalize_doc(doc)
 	current_file_path = file_path
 	selected_uid = ""
-	_undo_stack.clear()
-	_redo_stack.clear()
 	rebuild_chamber()
 	_emit_all_signals()
 
@@ -271,6 +277,7 @@ func _update_ghost_and_aim() -> void:
 	if ghost_mesh == null or camera == null:
 		return
 	var entry := current_palette_entry()
+	var role := str(entry.get("role", ""))
 	var def_sz: Vector3 = entry.get("default_size", Vector3.ONE)
 	var hit := cast_editor_ray(RAY_DIST, 1 | 4 | 8)
 	_last_aimed_uid = ""
@@ -287,9 +294,8 @@ func _update_ghost_and_aim() -> void:
 			absf(rot_basis.x.z) * def_sz.x + absf(rot_basis.z.z) * def_sz.z
 		) * 0.5
 		var raw_pos: Vector3 = hit["position"] + Vector3(nrm.x * ext.x, nrm.y * ext.y, nrm.z * ext.z)
-		# 스폰·출구·압력판은 바닥 기준 원점이므로 Y 오프셋 보정
-		var t := str(entry["type"])
-		if t == "spawn_point" or t == "exit_gate" or t == "pressure_plate":
+		# 스폰·출구·압력판(role 기준)은 바닥 기준 원점이므로 Y 오프셋 보정
+		if role == "spawn" or role == "exit" or role == "plate":
 			raw_pos.y = float(hit["position"].y) + (0.05 if nrm.y > 0.5 else 0.0)
 		_last_ghost_pos = snap_vector(raw_pos)
 	else:
@@ -297,8 +303,16 @@ func _update_ghost_and_aim() -> void:
 		_last_ghost_normal = Vector3(0.0, 0.0, 1.0)
 		_last_ghost_pos = snap_vector(camera.global_position + fwd * PLACE_AIR_DIST)
 
+	# v1.4.0: 고정 포탈 고스트는 항상 세워 보인다. 바닥·천장을 조준해도 법선을 수평(수직 벽 방향)으로 스냅.
+	var ghost_yaw := place_rot_y
+	if role == "portal":
+		_last_ghost_portal_normal = SerializerRef.resolve_fixed_portal_normal(_last_ghost_normal, place_rot_y)
+		ghost_yaw = SerializerRef.yaw_for_portal_normal(_last_ghost_portal_normal)
+	else:
+		_last_ghost_portal_normal = Vector3(0.0, 0.0, 1.0)
+
 	ghost_mesh.global_position = _last_ghost_pos
-	ghost_mesh.rotation_degrees = Vector3(0.0, place_rot_y, 0.0)
+	ghost_mesh.rotation_degrees = Vector3(0.0, ghost_yaw, 0.0)
 	ghost_mesh.visible = active and not ui_modal_open
 
 
@@ -353,6 +367,8 @@ func place_item(item_type := "", pos_override: Variant = null, overrides: Dictio
 	var t := item_type if not item_type.is_empty() else str(current_palette_entry()["type"])
 	if not SerializerRef.is_valid_type(t):
 		return {}
+	var meta := SerializerRef.palette_entry(t)
+	var role := str(meta.get("role", ""))
 
 	_push_undo()
 	var p: Vector3 = pos_override if (pos_override is Vector3) else _last_ghost_pos
@@ -361,29 +377,37 @@ func place_item(item_type := "", pos_override: Variant = null, overrides: Dictio
 		ov["uid"] = _next_uid(t)
 	if not ov.has("rot_y"):
 		ov["rot_y"] = place_rot_y
-	if t == "physics_cube" and not ov.has("object_id"):
+	if role == "cube" and not ov.has("object_id"):
 		ov["object_id"] = _next_object_id(t, "c")
-	elif t == "pressure_plate" and not ov.has("object_id"):
+	elif role == "plate" and not ov.has("object_id"):
 		ov["object_id"] = _next_object_id(t, "p")
-	elif t == "door_gate" and not ov.has("object_id"):
+	elif role == "gate" and not ov.has("object_id"):
 		ov["object_id"] = _next_object_id(t, "g")
-	elif t == "fixed_portal":
+	elif role == "portal":
 		if not ov.has("portal_color"):
 			# 파랑이 이미 있으면 자동으로 주황 제안
 			var has_blue := false
 			for ex in stage_doc.get("items", []):
-				if str(ex.get("type", "")) == "fixed_portal" and str(ex.get("portal_color", "")) == "blue":
+				if SerializerRef.palette_role(str(ex.get("type", ""))) == "portal" and str(ex.get("portal_color", "")) == "blue":
 					has_blue = true
 					break
 			ov["portal_color"] = "orange" if has_blue else "blue"
-		if not ov.has("portal_normal"):
-			ov["portal_normal"] = _last_ghost_normal if _last_ghost_normal.length_squared() > 0.5 else Vector3(0.0, 0.0, 1.0)
+		# v1.4.0: 바닥·천장을 조준해도 고정 포탈은 항상 세로로 배치한다.
+		var raw_nrm: Vector3 = _last_ghost_normal
+		if overrides.has("portal_normal"):
+			raw_nrm = SerializerRef.arr_to_vec3(overrides["portal_normal"])
+		elif role == "portal" and _last_ghost_portal_normal.length_squared() > 0.5:
+			raw_nrm = _last_ghost_normal
+		var resolved := SerializerRef.resolve_fixed_portal_normal(raw_nrm, float(ov["rot_y"]))
+		ov["portal_normal"] = resolved
+		# 직렬화 규칙(resolve_fixed_portal_normal)이 같은 법선을 재현하도록 rot_y를 법선 방향에 맞춘다
+		ov["rot_y"] = SerializerRef.yaw_for_portal_normal(resolved)
 
 	var items: Array = stage_doc.get("items", [])
-	# 스폰 포인트·출구 게이트는 1개 필수 → 새로 배치하면 기존 것을 교체
-	if t == "spawn_point" or t == "exit_gate":
+	# 스폰 포인트·출구 게이트는 1개 필수 → 새로 배치하면 같은 role의 기존 항목을 교체
+	if SerializerRef.is_single_instance_role(role):
 		for i in range(items.size() - 1, -1, -1):
-			if str((items[i] as Dictionary).get("type", "")) == t:
+			if SerializerRef.palette_role(str((items[i] as Dictionary).get("type", ""))) == role:
 				items.remove_at(i)
 
 	var created := SerializerRef.make_item(t, p, ov)
@@ -391,9 +415,142 @@ func place_item(item_type := "", pos_override: Variant = null, overrides: Dictio
 	stage_doc["items"] = items
 	selected_uid = str(created["uid"])
 	rebuild_chamber()
-	emit_signal("status_message", "%s 배치 완료" % str(SerializerRef.palette_entry(t).get("label", t)))
+	emit_signal("status_message", "%s 배치 완료" % str(meta.get("label", t)))
 	_emit_all_signals()
 	return created
+
+
+## v1.4.0: 프리셋(기믹 세트)을 고스트 위치에 통째로 배치한다.
+## - 한 번의 Undo 스텝으로 되돌릴 수 있다.
+## - 프리셋 안의 압력판/개폐문/큐브 object_id는 문서에 이미 있는 ID와 겹치지 않게 새로 발급하고,
+##   개폐문의 linked_plates도 새 압력판 ID로 함께 바꿔준다.
+## - 스폰·출구는 기존 항목을 교체한다.
+func stamp_preset(preset_id: String, pos_override: Variant = null, rot_override: Variant = null, user_dir := PresetLibraryRef.DEFAULT_USER_PREFAB_DIR) -> Dictionary:
+	var prefab := PresetLibraryRef.get_prefab(preset_id, user_dir)
+	if prefab.is_empty():
+		emit_signal("status_message", "프리셋을 찾을 수 없습니다: " + preset_id)
+		return {}
+	var src_items: Array = prefab.get("items", [])
+	if src_items.is_empty():
+		return {}
+	var anchor: Vector3 = (pos_override as Vector3) if (pos_override is Vector3) else _last_ghost_pos
+	anchor = snap_vector(anchor)
+	var rot_deg: float = float(rot_override) if (rot_override is float or rot_override is int) else place_rot_y
+	rot_deg = fposmod(rot_deg, 360.0)
+	var rot_basis := Basis(Vector3.UP, deg_to_rad(rot_deg))
+
+	# 1) 계획 단계 — 문서를 건드리기 전에 새 UID/오브젝트 ID를 모두 예약한다.
+	var planned: Array[Dictionary] = []
+	var used_ids: Dictionary = {}
+	for ex in stage_doc.get("items", []):
+		var eid := str((ex as Dictionary).get("object_id", "")).strip_edges()
+		if not eid.is_empty():
+			used_ids[eid] = true
+	var reserved_idx := _uid_counter
+	for raw in src_items:
+		if not (raw is Dictionary):
+			continue
+		var p_it: Dictionary = raw
+		var t := str(p_it.get("type", ""))
+		if not SerializerRef.is_valid_type(t):
+			continue
+		var role := SerializerRef.palette_role(t)
+		var local_raw: Variant = p_it.get("offset", p_it.get("pos", [0, 0, 0]))
+		var local_pos: Vector3 = SerializerRef.arr_to_vec3(local_raw)
+		var world_pos := anchor + rot_basis * local_pos
+		var ov := p_it.duplicate(true)
+		ov.erase("type")
+		ov.erase("offset")
+		ov.erase("pos")
+		ov.erase("uid")
+		reserved_idx += 1
+		ov["uid"] = "%s_%d" % [t, reserved_idx]
+		ov["rot_y"] = fposmod(float(p_it.get("rot_y", 0.0)) + rot_deg, 360.0)
+		if role == "portal":
+			var local_n := SerializerRef.arr_to_vec3(p_it.get("portal_normal", [0, 0, 1]))
+			var world_n: Vector3 = rot_basis * local_n
+			world_n.y = 0.0
+			if world_n.length_squared() < 0.0001:
+				world_n = Vector3(0.0, 0.0, 1.0)
+			world_n = world_n.normalized()
+			ov["portal_normal"] = world_n
+			ov["rot_y"] = SerializerRef.yaw_for_portal_normal(world_n)
+		planned.append({
+			"type": t,
+			"role": role,
+			"pos": world_pos,
+			"ov": ov,
+			"old_oid": str(p_it.get("object_id", "")).strip_edges(),
+			"old_linked": p_it.get("linked_plates", []),
+			"new_oid": "",
+		})
+	if planned.is_empty():
+		return {}
+
+	# 2) 오브젝트 ID 재발급 + 개폐문 연결 재매핑
+	var id_remap: Dictionary = {}
+	for p in planned:
+		var old_oid := str(p["old_oid"])
+		if old_oid.is_empty():
+			continue
+		var prefix := old_oid.substr(0, 1)
+		if not ((prefix >= "a" and prefix <= "z") or (prefix >= "A" and prefix <= "Z")):
+			prefix = _oid_prefix_for_role(str(p["role"]))
+		if prefix.is_empty():
+			continue
+		var idx := 1
+		while used_ids.has("%s%d" % [prefix, idx]):
+			idx += 1
+		var nid := "%s%d" % [prefix, idx]
+		used_ids[nid] = true
+		p["new_oid"] = nid
+		id_remap[old_oid] = nid
+	for p in planned:
+		var ov: Dictionary = p["ov"]
+		ov["object_id"] = str(p["new_oid"])
+		ov.erase("linked_plates")
+		if str(p["role"]) == "gate":
+			var linked_new: Array[String] = []
+			for old_p in (p["old_linked"] as Array):
+				var key := str(old_p).strip_edges()
+				if not key.is_empty():
+					linked_new.append(str(id_remap.get(key, key)))
+			ov["linked_plates"] = linked_new
+
+	# 3) 적용 — 한 번의 Undo 스텝
+	_push_undo()
+	_uid_counter = reserved_idx
+	var items: Array = stage_doc.get("items", [])
+	for p in planned:
+		if SerializerRef.is_single_instance_role(str(p["role"])):
+			for i in range(items.size() - 1, -1, -1):
+				if SerializerRef.palette_role(str((items[i] as Dictionary).get("type", ""))) == str(p["role"]):
+					items.remove_at(i)
+	var created_list: Array = []
+	var uids: Array[String] = []
+	for p in planned:
+		var created := SerializerRef.make_item(str(p["type"]), p["pos"], p["ov"])
+		items.append(created)
+		created_list.append(created)
+		uids.append(str(created["uid"]))
+	stage_doc["items"] = items
+	if not created_list.is_empty():
+		selected_uid = str(created_list[0]["uid"])
+	rebuild_chamber()
+	emit_signal("status_message", "프리셋 '%s' 배치 완료 (%d개)" % [str(prefab.get("name", preset_id)), created_list.size()])
+	_emit_all_signals()
+	return {"preset_id": preset_id, "name": str(prefab.get("name", preset_id)), "placed": created_list.size(), "uids": uids, "prefab": prefab}
+
+
+static func _oid_prefix_for_role(role: String) -> String:
+	match role:
+		"cube":
+			return "c"
+		"plate":
+			return "p"
+		"gate":
+			return "g"
+	return ""
 
 
 func delete_item(uid: String) -> bool:
@@ -451,7 +608,7 @@ func list_plate_ids() -> Array[String]:
 	var out: Array[String] = []
 	for it in stage_doc.get("items", []):
 		var d: Dictionary = it
-		if str(d.get("type", "")) == "pressure_plate":
+		if SerializerRef.palette_role(str(d.get("type", ""))) == "plate":
 			var pid := str(d.get("object_id", "")).strip_edges()
 			if not pid.is_empty():
 				out.append(pid)

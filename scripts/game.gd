@@ -1,11 +1,12 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.3.0 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.4.0 — 1인칭 3D 메인 게임 + 스튜디오(창작) 모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
 ## - [v1.3.0] 비주얼 패스 — 포탈 3D 프레임/볼텍스 셰이더/열기·닫기 연출 · 스킬 6종 이펙트 · HUD·스킬 아이콘 · 기물 3D 모델
 ## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
 ## - [v1.2.1] 몸집 고려 문턱 판정(낮은 블록 앞면 포탈 진입 수정) · 3-1 단차 제거/출구 바닥화 · 전용 포탈 패널 제거 · 1m 타일/카본 재질 · 포탈 시야 개선
 ## - [v1.2.2] 월드 상시 라벨 제거(기물·포탈 → Tab 조준 정보 전용) · 정보 숫자 정합 테스트 · HDRI 배경 노출(삼각대)·포탈 너머 배경 수정
 ## - [v1.2.3] 비스듬한 시선 포탈 화면 검은 잘림 근본 수정 — near 축소 + 출구 평면 프래그먼트 클리핑(타일·카본 셰이더)
+## - [v1.4.0] 스튜디오 모드: 압력판 무게 타이핑 커밋 수정 · 팔레트 17종 카테고리(구조/핵심/기믹/포탈) · 프리셋(기믹 세트 12종+내 세트) · 템플릿 4종 · 고정 포탈 세로 배치
 ## - [v1.1.2] 포탈 색 통일 · 기본 벽/바닥/천장/플랫폼 포탈 가능 · 큐브 밑 바닥 스냅 설치 · 바닥 포탈 진입 · 바라보는 포탈만 Q 회수
 ## - [A] CrashReporter 브레드크럼 · 자동 크래시 복구 팝업 · Android 안전 모드
 ## - [B] F1 개발자 패널 (입력 잠금 · 동적 PALETTE 스폰 · 상호작용 테스트) · F3 디버그 오버레이 · F5 핫리로드
@@ -25,6 +26,7 @@ const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
 const CreativeEditorScript = preload("res://scripts/editor/creative_editor.gd")
 const CustomStoreRef = preload("res://scripts/editor/custom_stage_store.gd")
 const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
+const PresetLibraryRef = preload("res://scripts/editor/preset_library.gd")
 const SfxScript = preload("res://scripts/audio.gd")
 const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 const HudScript = preload("res://scripts/ui/hud.gd")
@@ -45,6 +47,7 @@ signal stage_cleared(stage_id: int, clear_time: float)
 var settings_path: String = "user://settings_v1.cfg"
 var records_path: String = "user://records_v1.cfg"
 var user_stages_dir: String = CustomStoreRef.DEFAULT_USER_DIR
+var user_prefab_dir: String = PresetLibraryRef.DEFAULT_USER_PREFAB_DIR
 var crash_reporter_override: Node = null
 
 var state: int = GameState.MENU
@@ -318,6 +321,7 @@ func _build_ui_nodes() -> void:
 
 	editor_ui = EditorUiScript.new()
 	editor_ui.user_stages_dir = user_stages_dir
+	editor_ui.user_prefab_dir = user_prefab_dir
 	editor_ui.test_play_requested.connect(func(): start_editor_test_play())
 	editor_ui.exit_to_menu_requested.connect(func():
 		editor.exit_editor()
@@ -370,6 +374,10 @@ func _build_ui_nodes() -> void:
 	editor_ui.delete_stage_file_requested.connect(_on_editor_delete_file_requested)
 	editor_ui.export_clipboard_requested.connect(_on_editor_export_clipboard)
 	editor_ui.import_json_requested.connect(_on_editor_import_json)
+	editor_ui.preset_stamp_requested.connect(_on_editor_preset_stamp_requested)
+	editor_ui.user_prefab_save_requested.connect(_on_editor_user_prefab_save_requested)
+	editor_ui.user_prefab_delete_requested.connect(_on_editor_user_prefab_delete_requested)
+	editor_ui.template_load_requested.connect(_on_editor_template_load_requested)
 	editor_ui.modal_state_changed.connect(_on_editor_modal_changed)
 	editor_ui.touch_move_changed.connect(func(v: Vector2): editor.virtual_move = v)
 	editor_ui.touch_vertical_changed.connect(func(v: float): editor.virtual_vertical = v)
@@ -576,9 +584,11 @@ func _on_dev_spawn_palette_item(item_type: String) -> void:
 		editor.place_item(item_type, pos)
 		_refresh_dev_panel_context("에디터에 '%s' 스폰 완료" % item_type)
 		return
-	if item_type == "physics_cube":
-		chamber.spawn_dynamic_prop({"pos": pos, "scale": 1.0, "mass": 10.0, "origin_kind": "world_prop", "shape": "cube", "name": "개발자 큐브"})
-		_refresh_dev_panel_context("물리 큐브 스폰 완료 @ %s" % str(pos))
+	if item_type == "physics_cube" or SerializerRef.palette_role(item_type) == "cube":
+		var meta := SerializerRef.palette_entry(item_type)
+		var defs: Dictionary = meta.get("defaults", {})
+		chamber.spawn_dynamic_prop({"pos": pos, "scale": 1.0, "mass": float(defs.get("base_mass", 10.0)), "origin_kind": str(defs.get("origin_kind", "world_prop")), "shape": str(defs.get("shape", "cube")), "name": str(meta.get("label", "개발자 큐브"))})
+		_refresh_dev_panel_context("큐브 스폰 완료: %s @ %s" % [item_type, str(pos)])
 	else:
 		# 그 외 팔레트 항목은 현재 스테이지 doc/에디터에 배치 반영
 		editor.place_item(item_type, pos)
@@ -641,7 +651,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.3.0",
+		"app_version": "1.4.0",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
@@ -816,6 +826,7 @@ func open_creative_mode(keep_existing_doc := false) -> void:
 	is_editor_test_play = false
 	portal_mgr.clear_all()
 	editor_ui.user_stages_dir = user_stages_dir
+	editor_ui.user_prefab_dir = user_prefab_dir
 	editor_ui.close_all_modals()
 	editor_ui.set_inspector_open(false)
 	editor.enter_editor(keep_existing_doc)
@@ -1409,11 +1420,14 @@ func _handle_editor_input(event: InputEvent) -> void:
 			editor.select_aimed_item()
 			editor_ui.set_inspector_open(true)
 			return
+		if kev.keycode == KEY_B:
+			editor_ui.open_preset_modal()
+			return
 		if kev.keycode >= KEY_1 and kev.keycode <= KEY_9:
-			editor.select_palette(kev.keycode - KEY_1)
+			editor_ui.select_hotbar_slot(kev.keycode - KEY_1)
 			return
 		if kev.keycode == KEY_0:
-			editor.select_palette(9)
+			editor_ui.select_hotbar_slot(9)
 			return
 
 	if event is InputEventMouseButton and event.pressed and not editor.ui_modal_open:
@@ -1509,6 +1523,46 @@ func _on_editor_import_json(raw_text: String) -> void:
 		sfx.play("checkpoint")
 	else:
 		editor_ui.set_file_feedback("가져오기 거부: " + "; ".join(imp["errors"]))
+
+
+## v1.4.0: 프리셋(기믹 세트) 배치 — 고스트 위치에 통째로 놓고 한 번에 Undo
+func _on_editor_preset_stamp_requested(preset_id: String) -> void:
+	editor_ui.close_all_modals()
+	var res := editor.stamp_preset(preset_id, null, null, user_prefab_dir)
+	if not res.is_empty():
+		sfx.play("seal")
+	else:
+		sfx.play("ui")
+
+
+func _on_editor_user_prefab_save_requested(prefab_name: String) -> void:
+	var res := PresetLibraryRef.save_user_prefab_from_doc(editor.stage_doc, prefab_name, user_prefab_dir)
+	if bool(res["ok"]):
+		editor_ui.set_preset_feedback("내 기믹 세트 저장 완료: " + str(res["filename"]))
+		editor_ui.refresh_preset_modal()
+		sfx.play("checkpoint")
+	else:
+		editor_ui.set_preset_feedback("저장 실패: " + "; ".join(res["errors"]))
+		sfx.play("ui")
+
+
+func _on_editor_user_prefab_delete_requested(full_path: String) -> void:
+	if PresetLibraryRef.delete_user_prefab(full_path):
+		editor_ui.set_preset_feedback("내 기믹 세트 삭제 완료")
+		editor_ui.refresh_preset_modal()
+		sfx.play("erase")
+
+
+func _on_editor_template_load_requested(full_path: String) -> void:
+	var loaded := CustomStoreRef.load_stage(full_path)
+	if bool(loaded["ok"]):
+		editor.load_doc(loaded["doc"], "", true)
+		editor_ui.close_all_modals()
+		editor_ui.show_status("템플릿 불러오기 완료 (Ctrl+Z로 되돌릴 수 있음)")
+		sfx.play("ui")
+	else:
+		editor_ui.set_preset_feedback("템플릿 불러오기 실패: " + "; ".join(loaded["errors"]))
+		sfx.play("ui")
 
 
 func _process(delta: float) -> void:

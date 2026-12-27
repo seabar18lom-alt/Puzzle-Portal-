@@ -1,0 +1,459 @@
+{
+  "id": "template_03_scale_shift",
+  "title": "템플릿 · 배율 변조",
+  "theme": "포탈 크기 비율 축소 (1.0x → 0.5x) · 낮은 틈 통과",
+  "hint": "사전 배치된 파랑 1.0x → 주황 0.5x 고정 포탈을 통과해 0.5x로 작아지세요. 낮은 틈(1.18m)을 지나 출구(0.72x 이하)로 가면 됩니다.",
+  "room_bounds": [
+    14.0,
+    6.5,
+    20.0
+  ],
+  "start_scale": 1.0,
+  "inventory": [],
+  "items": [
+    {
+      "uid": "ts_floor",
+      "type": "portal_panel",
+      "pos": [
+        0.0,
+        -0.25,
+        0.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        15.0,
+        0.5,
+        21.0
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "floor",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_ceil",
+      "type": "portal_panel",
+      "pos": [
+        0.0,
+        6.75,
+        0.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        15.0,
+        0.5,
+        21.0
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "ceiling",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_wall_front",
+      "type": "portal_panel",
+      "pos": [
+        0.0,
+        3.25,
+        -10.25
+      ],
+      "rot_y": 0.0,
+      "size": [
+        15.0,
+        6.5,
+        0.5
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_wall_back",
+      "type": "portal_panel",
+      "pos": [
+        0.0,
+        3.25,
+        10.25
+      ],
+      "rot_y": 0.0,
+      "size": [
+        15.0,
+        6.5,
+        0.5
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_wall_left",
+      "type": "portal_panel",
+      "pos": [
+        -7.25,
+        3.25,
+        0.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        0.5,
+        6.5,
+        20.0
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_wall_right",
+      "type": "portal_panel",
+      "pos": [
+        7.25,
+        3.25,
+        0.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        0.5,
+        6.5,
+        20.0
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_gap",
+      "type": "portal_panel",
+      "pos": [
+        0.0,
+        3.84,
+        -2.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        14.0,
+        5.32,
+        0.6
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_panel_l",
+      "type": "portal_panel",
+      "pos": [
+        -6.3,
+        2.25,
+        2.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        0.5,
+        4.5,
+        5.0
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_panel_r",
+      "type": "portal_panel",
+      "pos": [
+        6.3,
+        2.25,
+        2.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        0.5,
+        4.5,
+        5.0
+      ],
+      "scale": 1.0,
+      "portalable": true,
+      "kind": "wall",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_fp_blue",
+      "type": "fixed_portal",
+      "pos": [
+        -6.0,
+        1.5,
+        2.0
+      ],
+      "rot_y": 90.0,
+      "size": [
+        1.45,
+        2.25,
+        0.25
+      ],
+      "scale": 1.0,
+      "portalable": false,
+      "kind": "portal",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_fp_orange",
+      "type": "fixed_portal",
+      "pos": [
+        6.0,
+        1.0,
+        2.0
+      ],
+      "rot_y": 270.0,
+      "size": [
+        1.45,
+        2.25,
+        0.25
+      ],
+      "scale": 1.0,
+      "portalable": false,
+      "kind": "portal",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "orange",
+      "portal_scale": 0.5,
+      "portal_normal": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_spawn",
+      "type": "spawn_point",
+      "pos": [
+        0.0,
+        0.05,
+        7.0
+      ],
+      "rot_y": 0.0,
+      "size": [
+        1.0,
+        1.8,
+        1.0
+      ],
+      "scale": 1.0,
+      "portalable": false,
+      "kind": "spawn",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 99.0
+    },
+    {
+      "uid": "ts_exit",
+      "type": "exit_gate",
+      "pos": [
+        0.0,
+        0.05,
+        -7.5
+      ],
+      "rot_y": 0.0,
+      "size": [
+        2.2,
+        2.8,
+        2.2
+      ],
+      "scale": 1.0,
+      "portalable": false,
+      "kind": "exit",
+      "object_id": "",
+      "required_mass": 8.0,
+      "latched": false,
+      "linked_plates": [],
+      "base_mass": 10.0,
+      "shape": "cube",
+      "origin_kind": "world_prop",
+      "portal_color": "blue",
+      "portal_scale": 1.0,
+      "portal_normal": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "min_scale": 0.0,
+      "max_scale": 0.72
+    }
+  ],
+  "schema_version": 1,
+  "author": "Portal Size Puzzle"
+}

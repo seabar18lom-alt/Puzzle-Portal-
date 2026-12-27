@@ -19,6 +19,7 @@ const UiThemeRef = preload("res://scripts/ui/ui_theme.gd")
 const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
 const CustomStoreRef = preload("res://scripts/editor/custom_stage_store.gd")
 const CreativeEditorRef = preload("res://scripts/editor/creative_editor.gd")
+const PresetLibraryRef = preload("res://scripts/editor/preset_library.gd")
 const CrashReporterScript = preload("res://scripts/core/crash_reporter.gd")
 const SkillTreeRef = preload("res://scripts/core/skill_tree.gd")
 const InventoryRef = preload("res://scripts/core/player_inventory.gd")
@@ -38,7 +39,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.3.0 (비주얼 패스: 포탈 3D 모델·셰이더·열기 연출 · 스킬 이펙트 · HUD/아이콘 · 기물 모델) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.4.0 (스튜디오 모드 — 기믹 라이브러리·프리셋·압력판 무게/고정 포탈 세로 배치 수정) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -65,6 +66,7 @@ func _run_all() -> void:
 	await _test_v122_systems()
 	await _test_v123_systems()
 	await _test_v130_systems()
+	await _test_v140_studio_presets()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -656,19 +658,20 @@ func _test_creative_palette_edit_undo_redo() -> void:
 	ed.enter_editor(false)
 	await process_frame
 
-	check(SerializerRef.PALETTE.size() == 10, "창작모드 팔레트 10종 구성 확인")
+	check(SerializerRef.PALETTE.size() == 17, "창작모드 팔레트 17종 구성 확인 (구조 6·핵심 2·기믹 8·포탈 1)")
 	check(absf(ed.grid_snap - 1.0) < 0.001, "기본 그리드 스냅 = 1.0m")
 	check(absf(ed.toggle_grid_snap() - 0.5) < 0.001, "그리드 스냅 0.5m 토글")
 	check(ed.snap_vector(Vector3(1.24, 0.76, -2.3)).is_equal_approx(Vector3(1.0, 1.0, -2.5)), "0.5m 그리드 스냅 좌표 계산 정확")
 	ed.toggle_grid_snap()
 	check(absf(ed.rotate_placement(90.0) - 90.0) < 0.01, "배치 회전 90도 적용")
 
-	# 전체 10종 블록·기믹 모두 설치 검증
+	# 전체 17종 블록·기믹 모두 설치 검증
 	var placed_uids := {}
 	for i in SerializerRef.PALETTE.size():
 		var entry := ed.select_palette(i)
 		var t := str(entry["type"])
-		var pos := Vector3(-6.0 + float(i) * 1.4, 1.0 if t != "spawn_point" and t != "exit_gate" and t != "pressure_plate" else 0.05, -2.0)
+		var role := str(entry.get("role", "block"))
+		var pos := Vector3(-12.0 + float(i) * 1.4, 0.05 if (role == "spawn" or role == "exit" or role == "plate") else 1.0, -2.0)
 		var created := ed.place_item(t, pos)
 		check(not created.is_empty() and str(created["type"]) == t, "팔레트 타입 '%s' 설치 성공" % t)
 		placed_uids[t] = str(created["uid"])
@@ -3456,3 +3459,417 @@ func _test_v130_prop_models() -> void:
 	# 무게가 바뀌어도(재설정 없음) 스타일은 base_mass 기준 — 질량 계약 불변 확인
 	check(absf(heavy_cube.mass - 50.0) < 0.001 and absf(light_cube.mass - 0.25) < 0.001 and heavy_cube.can_grab() == false, "무게·집기 가능 계약 유지(50kg 집기 불가 · 0.25kg 가능)")
 	game.portal_mgr.clear_all()
+
+
+
+
+# ── 27. v1.4.0 스튜디오 모드 — 압력판 무게 수정 · 기믹 라이브러리 17종 · 프리셋 · 템플릿 · 고정 포탈 세로 ──
+
+func _test_v140_studio_presets() -> void:
+	section("27. v1.4.0 스튜디오 — 압력판 무게 수정 · 팔레트/프리셋 · 고정 포탈 세로 배치")
+
+	var sp := "user://t_v140_settings.cfg"
+	var rp := "user://t_v140_records.cfg"
+	var udir := "user://t_v140_stages"
+	var pdir := "user://t_v140_prefabs"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	CustomStoreRef.ensure_dir(udir)
+	_clean_dir(udir)
+	PresetLibraryRef.ensure_user_dir(pdir)
+	_clean_dir(pdir)
+
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	game.user_stages_dir = udir
+	game.user_prefab_dir = pdir
+	_spawn(game)
+	await process_frame
+	game.open_creative_mode(false)
+	await process_frame
+	var ed: CreativeEditor = game.editor
+	var ui: EditorUI = game.editor_ui
+
+	# ── 27-1 [정상 1] 압력판 무게 설정: 타이핑만 하고 Enter/포커스 이동 없이 '속성 적용' ──
+	ed.place_item("pressure_plate", Vector3(3.0, 0.05, 1.0), {"uid": "v140_plate"})
+	ed.select_item("v140_plate")
+	ui.set_inspector_open(true)
+	await process_frame
+	check(ui._prop_role == "plate" and ui._prop_rows["mass"].visible and ui._prop_rows["latched"].visible and not ui._prop_rows["scale"].visible, "압력판 선택 시 요구 무게·래치 행 표시 · 큐브 전용 행 숨김")
+	var le: LineEdit = ui._prop_mass.get_line_edit()
+	le.grab_focus()
+	await process_frame
+	le.text = "45"
+	check(absf(ui._prop_mass.value - 8.0) < 0.001, "재현 조건: 무게 칸에 45를 타이핑만 하면 SpinBox.value는 아직 8.0 (v1.2.3 버그 상태)")
+	ui._emit_property_apply()
+	await process_frame
+	var pit: Dictionary = ed.get_item_by_uid("v140_plate")
+	check(absf(float(pit["required_mass"]) - 45.0) < 0.001, "v1.4.0 수정: 타이핑한 45kg이 Enter 없이 '속성 적용'만으로 doc에 커밋")
+	check(absf(float(pit["pos"][1]) - 0.05) < 0.001 and absf(float(pit["size"][1]) - 0.2) < 0.001, "적용 후에도 압력판 pos.y 0.05 · size.y 0.2 보존 (스텝 0.5 반올림 깎임 없음)")
+	check(game.chamber.plates.size() == 1 and absf(game.chamber.plates[0].required_mass - 45.0) < 0.001, "ChamberBuilder PressurePlate.required_mass == 45.0kg")
+	check(absf(ui._prop_mass.value - 45.0) < 0.001, "적용 뒤 속성 패널 재바인딩 값도 45kg 유지")
+	var saved_plate := CustomStoreRef.save_stage(ed.stage_doc, "v140_plate.json", udir)
+	var reloaded_plate := CustomStoreRef.load_stage(str(saved_plate["path"]))
+	var rt_plate := {}
+	for it in reloaded_plate["doc"]["items"]:
+		if str(it.get("uid", "")) == "v140_plate":
+			rt_plate = it
+	check(bool(saved_plate["ok"]) and bool(reloaded_plate["ok"]) and absf(float(rt_plate.get("required_mass", 0.0)) - 45.0) < 0.001, "저장 → 다시 불러오기 왕복 후에도 45kg 유지")
+	# 래치(유지) 토글
+	ed.select_item("v140_plate")
+	await process_frame
+	ui._prop_latched.button_pressed = true
+	ui._emit_property_apply()
+	await process_frame
+	check(bool(ed.get_item_by_uid("v140_plate")["latched"]) and game.chamber.plates[0].latched, "래치(한 번 켜지면 유지) 체크 적용 → doc·PressurePlate.latched == true")
+
+	# ── 27-2 [예외 1·2] 숫자 아님 / 범위 밖 무게 ──
+	ed.select_item("v140_plate")
+	await process_frame
+	le.grab_focus()
+	await process_frame
+	le.text = "아주무거움"
+	ui._emit_property_apply()
+	await process_frame
+	check(absf(float(ed.get_item_by_uid("v140_plate")["required_mass"]) - 45.0) < 0.001 and bool(SerializerRef.validate_stage_dict(ed.stage_doc)["ok"]), "예외: 숫자가 아닌 무게 텍스트 → 이전 45kg 유지 · 스테이지 검증 통과")
+	ed.select_item("v140_plate")
+	await process_frame
+	le.grab_focus()
+	await process_frame
+	le.text = "99999"
+	ui._emit_property_apply()
+	await process_frame
+	check(absf(float(ed.get_item_by_uid("v140_plate")["required_mass"]) - 2000.0) < 0.001 and bool(SerializerRef.validate_stage_dict(ed.stage_doc)["ok"]), "예외: 범위 밖 무게(99999) → 입력 상한 2000kg로 클램프 · 검증 통과")
+	# 원복
+	ed.select_item("v140_plate")
+	await process_frame
+	le.text = "45"
+	ui._prop_latched.button_pressed = false
+	ui._emit_property_apply()
+	await process_frame
+
+	# ── 27-3 [예외 3] 출구 최소 배율 > 최대 배율 → 검증 거부, 정상값 복원 ──
+	ed.select_item("item_exit")
+	await process_frame
+	check(ui._prop_role == "exit" and ui._prop_rows["exit_min"].visible and not ui._prop_rows["mass"].visible, "출구 선택 시 최소/최대 배율 행 표시")
+	ui._prop_exit_min.value = 2.0
+	ui._prop_exit_max.value = 1.0
+	ui._emit_property_apply()
+	await process_frame
+	var bad_exit_val := ed.validate_current_doc()
+	var bad_exit_msg := "; ".join(bad_exit_val["errors"])
+	check(not bool(bad_exit_val["ok"]) and bad_exit_msg.find("최소 배율") >= 0, "예외: 출구 최소 배율(2.0x) > 최대 배율(1.0x) → 검증이 오류로 거부")
+	ed.select_item("item_exit")
+	await process_frame
+	ui._prop_exit_min.value = 0.0
+	ui._prop_exit_max.value = 9.0
+	ui._emit_property_apply()
+	await process_frame
+	check(bool(ed.validate_current_doc()["ok"]) and absf(game.chamber.exit_node.max_scale - 9.0) < 0.001, "출구 최대 배율 9.0x로 복원 → 검증 통과 · ExitTrigger.max_scale 반영")
+
+	# ── 27-4 [정상 2] 기믹 라이브러리 17종 · 카테고리 · role 변환 ──
+	check(SerializerRef.PALETTE.size() == 17, "스튜디오 팔레트 17종 (v1.2.3 10종 + 신규 7종)")
+	var cats := SerializerRef.palette_categories()
+	check(cats.size() == 4 and str(cats[0]["id"]) == "구조" and str(cats[1]["id"]) == "핵심" and str(cats[2]["id"]) == "기믹" and str(cats[3]["id"]) == "포탈", "팔레트 카테고리 4개 순서 (구조·핵심·기믹·포탈)")
+	check(SerializerRef.palette_entries_in_category("구조").size() == 6 and SerializerRef.palette_entries_in_category("핵심").size() == 2 and SerializerRef.palette_entries_in_category("기믹").size() == 8 and SerializerRef.palette_entries_in_category("포탈").size() == 1, "카테고리별 도구 수 6 / 2 / 8 / 1")
+	ed.select_palette(SerializerRef.palette_index_of_type("heavy_cube"))
+	await process_frame
+	check(ui.active_palette_category == "기믹" and ui.get_hotbar_types().size() == 8, "무거운 큐브 선택 시 핫바가 '기믹' 카테고리(8칸)로 전환")
+	check(ui._hotbar_buttons[0].text.find("[1]") >= 0 and ui._hotbar_buttons[7].text.find("[8]") >= 0 and not ui._hotbar_buttons[8].visible, "기믹 슬롯 1~8 라벨·9/0 슬롯 숨김 (카테고리별 10칸 한도)")
+	ui.select_hotbar_slot(0)
+	await process_frame
+	check(str(ed.current_palette_entry()["type"]) == "physics_cube", "기믹 카테고리 슬롯 1 → physics_cube")
+	ui.select_hotbar_slot(2)
+	await process_frame
+	check(str(ed.current_palette_entry()["type"]) == "heavy_cube", "기믹 카테고리 슬롯 3 → heavy_cube")
+	ed.select_palette(SerializerRef.palette_index_of_type("fixed_portal"))
+	await process_frame
+	check(ui.active_palette_category == "포탈" and ui.get_hotbar_types().size() == 1 and str(ui.get_hotbar_types()[0]) == "fixed_portal", "고정 포탈 선택 시 핫바가 '포탈' 카테고리로 전환")
+
+	# 새 도구 6종을 별도 에디터에서 배치 → role별 변환 확인
+	var ch2: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	var ed2: CreativeEditor = _spawn(CreativeEditorRef.new())
+	ed2.attach_chamber(ch2)
+	await process_frame
+	ed2.enter_editor(false)
+	await process_frame
+	var c_heavy := ed2.place_item("heavy_cube", Vector3(-2.0, 0.7, 2.0), {"uid": "n_heavy"})
+	var c_ball := ed2.place_item("light_ball", Vector3(-4.0, 0.7, 2.0), {"uid": "n_ball"})
+	var p_heavy := ed2.place_item("heavy_plate", Vector3(2.0, 0.05, 1.0), {"uid": "n_hplate"})
+	var p_latch := ed2.place_item("latch_plate", Vector3(4.0, 0.05, 1.0), {"uid": "n_latch"})
+	ed2.place_item("floor_slab", Vector3(-3.0, 4.0, -2.0), {"uid": "n_floor"})
+	ed2.place_item("platform_block", Vector3(3.0, 4.0, -2.0), {"uid": "n_plat"})
+	await process_frame
+	var doc_val := SerializerRef.validate_stage_dict(ed2.stage_doc)
+	check(bool(doc_val["ok"]), "새 도구 6종 배치 스테이지 validate_stage_dict 통과", str(doc_val["errors"]))
+	check(ch2.cubes.size() == 2 and ch2.plates.size() == 2, "중량 큐브·경량 구 · 중량 압력판·유지형 압력판 모두 ChamberBuilder에 생성")
+	var found_heavy := false
+	var found_ball := false
+	for c in ch2.cubes:
+		if absf(c.base_mass - 50.0) < 0.001 and c.shape_kind == "cube" and c.origin_kind == "heavy_prop" and not c.can_grab():
+			found_heavy = true
+		if absf(c.base_mass - 0.25) < 0.001 and c.shape_kind == "sphere" and c.can_grab():
+			found_ball = true
+	check(found_heavy, "heavy_cube → 50kg·상자·heavy_prop·들기 불가")
+	check(found_ball, "light_ball → 0.25kg·구·들기 가능")
+	var found_hp := false
+	var found_lp := false
+	for p in ch2.plates:
+		if absf(p.required_mass - 45.0) < 0.001 and not p.latched:
+			found_hp = true
+		if absf(p.required_mass - 8.0) < 0.001 and p.latched:
+			found_lp = true
+	check(found_hp and found_lp, "heavy_plate 45kg(비래치) · latch_plate 8kg(래치 true) 압력판 반영")
+	var blocks_conv: Array = ed2.to_playable_stage_data()["blocks"]
+	var found_floor_kind := false
+	var found_plat_kind := false
+	for b in blocks_conv:
+		if str(b.get("kind", "")) == "floor" and bool(b.get("portalable", false)):
+			found_floor_kind = true
+		if str(b.get("kind", "")) == "platform" and bool(b.get("portalable", false)):
+			found_plat_kind = true
+	check(found_floor_kind and found_plat_kind, "floor_slab(바닥·포탈 가능) · platform_block(플랫폼·포탈 가능) 변환")
+	check(str(c_heavy.get("type", "")) == "heavy_cube" and str(c_ball.get("shape", "")) == "sphere" and str(p_heavy.get("origin_kind", "")) == "world_prop" and bool(p_latch.get("latched", false)), "팔레트 기본값이 아이템 속성으로 저장 (shape/origin/latched)")
+
+	# 유리 블록 + 포탈 가능은 검증 거부 [예외 4]
+	var bad_glass := SerializerRef.make_default_stage("유리 오류")
+	(bad_glass["items"] as Array).append(SerializerRef.make_item("decor_wall", Vector3(0.0, 2.0, 3.0), {"portalable": true}))
+	check(not bool(SerializerRef.validate_stage_dict(bad_glass)["ok"]), "예외: 유리(glass) 블록을 포탈 가능으로 설정 → 검증 거부")
+
+	# ── 27-5 [정상 3] 프리셋(기믹 세트) 배치 · ID 재발급 · 연결 재매핑 · Undo 1스텝 ──
+	var builtin := PresetLibraryRef.builtin_prefabs()
+	check(builtin.size() == 12, "내장 기믹 세트(프리팹) 12종")
+	ed2.new_stage("프리셋 검증")
+	await process_frame
+	var s1 := ed2.stamp_preset("prefab_plate_gate_basic", Vector3(-4.0, 0.0, 0.0), 0.0)
+	var s2 := ed2.stamp_preset("prefab_plate_gate_basic", Vector3(4.0, 0.0, 0.0), 0.0)
+	check(int(s1["placed"]) == 3 and int(s2["placed"]) == 3, "압력판+개폐문+큐브 프리셋을 두 번 배치 (각 3개)")
+	var oid_seen := {}
+	var oid_dup := false
+	var plates_ids: Array[String] = []
+	var gate_items: Array = []
+	for it in ed2.stage_doc["items"]:
+		var oid := str(it.get("object_id", ""))
+		if not oid.is_empty():
+			if oid_seen.has(oid):
+				oid_dup = true
+			oid_seen[oid] = true
+		if SerializerRef.palette_role(str(it.get("type", ""))) == "plate":
+			plates_ids.append(oid)
+		elif SerializerRef.palette_role(str(it.get("type", ""))) == "gate":
+			gate_items.append(it)
+	check(not oid_dup and plates_ids.size() == 2 and gate_items.size() == 2, "같은 프리셋 두 번 배치 → object_id 중복 없음 (p1/p2 · g1/g2 · c1/c2)")
+	var links_ok := true
+	var linked_targets := {}
+	for g in gate_items:
+		var lp: Array = g.get("linked_plates", [])
+		if lp.size() != 1 or not plates_ids.has(str(lp[0])) or linked_targets.has(str(lp[0])):
+			links_ok = false
+		linked_targets[str(lp[0])] = true
+	check(links_ok, "개폐문마다 자기 세트의 새 압력판 ID에 1:1로 재연결됨")
+	check(bool(SerializerRef.validate_stage_dict(ed2.stage_doc)["ok"]) and bool(ch2.diagnose_interactions()["ok"]), "프리셋 배치 스테이지 검증 + 압력판↔개폐문 연결 진단 통과")
+	var cnt_before := (ed2.stage_doc["items"] as Array).size()
+	var s3 := ed2.stamp_preset("prefab_double_lock", Vector3(0.0, 0.0, 4.0), 0.0)
+	check(int(s3["placed"]) == 5 and (ed2.stage_doc["items"] as Array).size() == cnt_before + 5, "이중 잠금 프리셋 5개 오브젝트 배치")
+	ed2.undo()
+	await process_frame
+	check((ed2.stage_doc["items"] as Array).size() == cnt_before, "프리셋 배치 전체가 Undo 1번으로 취소됨")
+	var all_prefab_ok := true
+	var all_prefab_bad := ""
+	for pf in builtin:
+		ed2.new_stage("프리셋 " + str(pf["id"]))
+		await process_frame
+		var r := ed2.stamp_preset(str(pf["id"]), Vector3(0.0, 0.0, 0.0), 0.0)
+		var vv := SerializerRef.validate_stage_dict(ed2.stage_doc)
+		if (r as Dictionary).is_empty() or not bool(vv["ok"]):
+			all_prefab_ok = false
+			all_prefab_bad = str(pf["id"]) + " " + str(vv["errors"])
+	check(all_prefab_ok, "내장 프리팹 12종 모두 배치 성공 + 스테이지 검증 통과", all_prefab_bad)
+	# 90° 회전 배치 시 고정 포탈 법선도 함께 회전
+	var sc_pair := ed2.stamp_preset("prefab_scale_pair", Vector3(0.0, 0.0, 0.0), 90.0)
+	var rot_portal_ok := true
+	for it in ed2.stage_doc["items"]:
+		if SerializerRef.palette_role(str(it.get("type", ""))) == "portal":
+			var nrm_r: Vector3 = SerializerRef.arr_to_vec3(it.get("portal_normal", [0, 0, 1]))
+			if absf(absf(nrm_r.z) - 1.0) > 0.01:
+				rot_portal_ok = false
+	check(int(sc_pair["placed"]) == 4 and rot_portal_ok, "프리셋을 90° 회전 배치하면 고정 포탈 법선도 ±Z(세로)로 회전")
+
+	# ── 27-6 [예외 5] 없는 프리셋 / 저장할 기믹 없음 / 빈 이름 ──
+	var before_items := (ed2.stage_doc["items"] as Array).size()
+	var r_unknown := ed2.stamp_preset("prefab_does_not_exist", Vector3(0.0, 0.0, 0.0), 0.0)
+	check(r_unknown.is_empty() and (ed2.stage_doc["items"] as Array).size() == before_items, "예외: 없는 프리셋 ID → 아무것도 바꾸지 않고 빈 결과")
+	var up_empty := PresetLibraryRef.save_user_prefab_from_doc(SerializerRef.make_default_stage("빈 원본"), "빈 세트", pdir)
+	check(not bool(up_empty["ok"]) and PresetLibraryRef.user_prefabs(pdir).is_empty(), "예외: 스폰·출구·기본 바닥/패널만 있는 스테이지 → 저장 거부(파일 미생성)")
+	ed2.new_stage("내 세트 원본")
+	await process_frame
+	ed2.stamp_preset("prefab_plate_gate_basic", Vector3(0.0, 0.0, 0.0), 0.0)
+	var up_noname := PresetLibraryRef.save_user_prefab_from_doc(ed2.stage_doc, "   ", pdir)
+	check(not bool(up_noname["ok"]) and PresetLibraryRef.user_prefabs(pdir).is_empty(), "예외: 이름이 비어 있으면 내 기믹 세트 저장 거부")
+
+	# ── 27-7 [정상 4] 내 기믹 세트 저장 → 목록 → 다른 위치에 배치 → 삭제 ──
+	var up := PresetLibraryRef.save_user_prefab_from_doc(ed2.stage_doc, "테스트 세트", pdir)
+	var user_list := PresetLibraryRef.user_prefabs(pdir)
+	check(bool(up["ok"]) and user_list.size() == 1 and str(user_list[0]["category"]) == PresetLibraryRef.USER_PREFAB_CATEGORY, "현재 배치(스폰·출구·기본 스캐폴드 제외)를 '내 기믹 세트'로 저장")
+	check(user_list[0]["items"].size() == 3, "내 기믹 세트에 압력판·개폐문·큐브 3개만 저장")
+	ed2.new_stage("내 세트 수령")
+	await process_frame
+	var r_user := ed2.stamp_preset(str(user_list[0]["id"]), Vector3(5.0, 0.0, 0.0), 0.0, pdir)
+	check(int(r_user["placed"]) == 3 and bool(SerializerRef.validate_stage_dict(ed2.stage_doc)["ok"]) and bool(ch2.diagnose_interactions()["ok"]), "저장한 내 기믹 세트를 다른 위치에 배치 → 검증·연결 진단 통과")
+	check(PresetLibraryRef.delete_user_prefab(str(up["path"])) and PresetLibraryRef.user_prefabs(pdir).is_empty(), "내 기믹 세트 삭제 → 목록에서 사라짐")
+	# game.gd 배선 확인: 버튼 신호 → 프리셋 배치 / 내 세트 저장 / 삭제 (game.editor 대상)
+	ed.new_stage("배선 검증")
+	await process_frame
+	var n0 := (ed.stage_doc["items"] as Array).size()
+	ui.open_preset_modal("prefabs")
+	ui.emit_signal("preset_stamp_requested", "prefab_steps")
+	await process_frame
+	check((ed.stage_doc["items"] as Array).size() == n0 + 3 and not ui._preset_modal.visible, "game 배선: 프리셋 버튼 신호 → 고스트 위치에 계단 3개 배치 + 모달 닫힘")
+	ui.emit_signal("user_prefab_save_requested", "배선 세트")
+	await process_frame
+	check(PresetLibraryRef.user_prefabs(pdir).size() == 1 and ui._preset_feedback.text.find("저장 완료") >= 0, "game 배선: 내 세트 저장 신호 → 파일 생성 + 피드백 문구")
+	for upe in PresetLibraryRef.user_prefabs(pdir):
+		ui.emit_signal("user_prefab_delete_requested", str(upe["path"]))
+	await process_frame
+	check(PresetLibraryRef.user_prefabs(pdir).is_empty(), "game 배선: 내 세트 삭제 신호 → 목록 비어짐")
+
+	# ── 27-8 스테이지 템플릿 4종 (번들 JSON) — 검증·무결성·에디터 템플릿 로드 ──
+	var bundled := CustomStoreRef.list_bundled_custom_stages()
+	check(bundled.size() >= 5, "번들 창작 스테이지 5개 이상 (샘플 + v1.4.0 템플릿 4종)", "got=%d" % bundled.size())
+	var tpl_titles: Array[String] = []
+	var tpl_ok := true
+	var tpl_bad := ""
+	for entry in bundled:
+		var doc: Dictionary = entry["doc"]
+		tpl_titles.append(str(doc.get("title", "")))
+		if not bool(SerializerRef.validate_stage_dict(doc)["ok"]):
+			tpl_ok = false
+			tpl_bad = str(doc.get("title", "")) + " validate"
+			continue
+		var chk: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+		chk.build_stage(entry["stage_data"], false)
+		await process_frame
+		var rep := chk.validate_integrity()
+		if not bool(rep["ok"]):
+			tpl_ok = false
+			tpl_bad = str(doc.get("title", "")) + " " + str(rep["errors"])
+	check(tpl_ok, "번들 샘플 + 템플릿 4종 모두 스키마 검증 · ChamberBuilder 무결성 통과", tpl_bad)
+	check(tpl_titles.has("템플릿 · 포탈 기초") and tpl_titles.has("템플릿 · 염력 퍼즐") and tpl_titles.has("템플릿 · 배율 변조") and tpl_titles.has("템플릿 · 종합 퍼즐"), "템플릿 4종 제목 확인 (포탈 기초 · 염력 퍼즐 · 배율 변조 · 종합 퍼즐)")
+	var tpl_path := ""
+	var tpl_count_ok := true
+	for entry in bundled:
+		var doc: Dictionary = entry["doc"]
+		match str(doc.get("id", "")):
+			"template_02_telekinesis":
+				tpl_path = str(entry["path"])
+				var sd: Dictionary = entry["stage_data"]
+				if (sd["cubes"] as Array).size() != 1 or (sd["plates"] as Array).size() != 1 or (sd["gates"] as Array).size() != 1:
+					tpl_count_ok = false
+			"template_03_scale_shift":
+				var sd3: Dictionary = entry["stage_data"]
+				if (sd3["fixed_portals"] as Array).size() != 2 or (sd3["fixed_portals"] as Array)[1]["scale"] != 0.5 or (sd3["exit"] as Dictionary)["max_scale"] != 0.72:
+					tpl_count_ok = false
+			"template_04_grand_puzzle":
+				var sd4: Dictionary = entry["stage_data"]
+				if (sd4["cubes"] as Array).size() != 1 or (sd4["cubes"] as Array)[0]["base_mass"] != 50.0 or (sd4["plates"] as Array).size() != 1 or (sd4["plates"] as Array)[0]["required_mass"] != 45.0 or (sd4["exit"] as Dictionary)["min_scale"] != 1.5:
+					tpl_count_ok = false
+	check(tpl_count_ok, "템플릿 구성 확인: 염력(큐브·판·문) · 배율(0.5x 고정 포탈·출구 0.72x) · 종합(50kg 큐브·45kg 판·출구 1.5x)")
+	var loaded_tpl := CustomStoreRef.load_stage(tpl_path)
+	ed2.new_stage("임시")
+	await process_frame
+	var undo_before_load := ed2.can_undo()
+	ed2.load_doc(loaded_tpl["doc"], "", true)
+	await process_frame
+	check(bool(loaded_tpl["ok"]) and str(ed2.stage_doc.get("title", "")) == "템플릿 · 염력 퍼즐" and ed2.can_undo(), "템플릿을 스튜디오로 불러오기 (제목 반영 + Undo로 되돌릴 수 있음)")
+	ed2.undo()
+	await process_frame
+	check(str(ed2.stage_doc.get("title", "")) == "임시", "템플릿 불러오기 직후 Undo → 이전 작업 복원")
+	ui.emit_signal("template_load_requested", tpl_path)
+	await process_frame
+	check(str(ed.stage_doc.get("title", "")) == "템플릿 · 염력 퍼즐" and not ui._preset_modal.visible, "game 배선: 템플릿 버튼 신호 → 스튜디오로 템플릿 로드 + 모달 닫힘")
+	ed.undo()
+	await process_frame
+	check(str(ed.stage_doc.get("title", "")) == "배선 검증", "템플릿 로드 직후 Undo → 배선 검증 스테이지 복원")
+
+	# 프리셋 모달 UI: 기믹 세트 12개 목록 → 템플릿 탭 → 닫기
+	ui.open_preset_modal("prefabs")
+	await process_frame
+	check(ui.is_modal_open and ui._preset_modal.visible and ui.preset_modal_tab == "prefabs" and game.editor.ui_modal_open, "프리셋 모달 열기 (B) → 기믹 세트 탭 · 에디터 입력 잠금")
+	var prefab_rows := 0
+	for ch in ui._preset_list_box.get_children():
+		if ch is HBoxContainer:
+			prefab_rows += 1
+	check(prefab_rows == 12, "프리셋 모달 기믹 세트 목록에 내장 12종 버튼 표시", "got=%d" % prefab_rows)
+	ui._set_preset_tab("templates")
+	await process_frame
+	var tpl_buttons := 0
+	for ch in ui._preset_list_box.get_children():
+		if ch is Button:
+			tpl_buttons += 1
+	check(ui.preset_modal_tab == "templates" and tpl_buttons >= 5 and not ui._preset_save_row.visible, "스테이지 템플릿 탭에 번들 5개+ 버튼 표시 · 내 세트 저장줄 숨김", "got=%d" % tpl_buttons)
+	ui.close_all_modals()
+	await process_frame
+	check(not ui._preset_modal.visible and not ui._file_modal.visible and not ui._clear_modal.visible, "프리셋 모달 닫기 → 다른 모달도 열리지 않음")
+	ui.set_inspector_open(false)
+	await process_frame
+	check(not ui.is_modal_open and not game.editor.ui_modal_open, "속성 패널까지 닫으면 에디터 입력 잠금 해제")
+	check(ui._inspector_panel.offset_top >= -360.0 and ui._inspector_panel.offset_bottom <= 360.0, "속성 패널 높이 500 ≤ 720 논리 화면(모바일 가로 포함) 안에 들어옴")
+
+	# ── 27-9 고정 포탈 세로 배치 (추가 제보: 바닥에 누운 고정 포탈) ──
+	ed.new_stage("고정문 세로 검증")
+	ed.select_palette(SerializerRef.palette_index_of_type("fixed_portal"))
+	ed.place_rot_y = 0.0
+	ed.global_position = Vector3(2.0, 3.0, 2.0)
+	ed.camera.rotation = Vector3(deg_to_rad(-80.0), 0.0, 0.0)
+	await physics_frame
+	await physics_frame
+	ed._update_ghost_and_aim()
+	ui.set_active_palette(SerializerRef.palette_index_of_type("fixed_portal"))
+	check(ed._last_ghost_normal.y > 0.85, "재현 조건: 바닥을 내려다보고 배치하면 레이캐스트 표면 법선 = +Y(위)")
+	check(absf(ed._last_ghost_portal_normal.y) < 0.01 and ed._last_ghost_portal_normal.is_equal_approx(Vector3(0.0, 0.0, 1.0)), "v1.4.0: 고스트의 해석 법선은 바닥 조준이어도 수평(+Z) — 회전 0° 기준")
+	var fp := ed.place_item("fixed_portal")
+	await process_frame
+	var nrm_fp: Vector3 = SerializerRef.arr_to_vec3(fp.get("portal_normal", [0, 1, 0]))
+	check(absf(nrm_fp.y) < 0.01 and absf(nrm_fp.length() - 1.0) < 0.01, "바닥 조준으로 배치한 고정 포탈 portal_normal.y ≈ 0 (누운 수평 아님)")
+	var c_fp: Dictionary = game.chamber.fixed_portals[0]
+	var c_nrm: Vector3 = c_fp["normal"]
+	check(absf(c_nrm.y) < 0.01, "ChamberBuilder·PortalManager로 넘어가는 고정 포탈 법선도 수평(세로 포탈)")
+	var upright_basis := PortalMathRef.build_portal_basis(c_nrm, Vector3.UP)
+	check(absf(upright_basis.y.y) > 0.95 and absf(upright_basis.z.y) < 0.01, "build_portal_basis 결과가 세로(윗변 +Y가 세계 위) — 미리보기·실제 포탈이 똑바로 섬")
+	check(absf(game.portal_mgr.blue_portal.portal_scale - 1.0) < 0.01, "고정 포탈 배치 1.0x 배율 유지")
+	# 회전 90°로 바닥 조준 → +X 세로
+	ed.place_rot_y = 90.0
+	ed._update_ghost_and_aim()
+	var fp_rot := ed.place_item("fixed_portal", Vector3(2.0, 1.5, -3.0))
+	check(SerializerRef.arr_to_vec3(fp_rot.get("portal_normal", [0, 0, 0])).is_equal_approx(Vector3(1.0, 0.0, 0.0)), "회전 90°에서 바닥 조준 배치 → 법선 +X (여전히 세로)")
+	# 벽 조준 → 기존 규칙(벽 법선) 유지
+	ed.place_rot_y = 0.0
+	ed._last_ghost_normal = Vector3(1.0, 0.0, 0.0)
+	var fp_wall := ed.place_item("fixed_portal", Vector3(-7.1, 2.2, 0.0), {"uid": "v140_wall_fp", "portal_color": "blue", "portal_scale": 1.0})
+	check(SerializerRef.arr_to_vec3(fp_wall.get("portal_normal", [0, 0, 0])).is_equal_approx(Vector3(1.0, 0.0, 0.0)), "벽 조준 시 기존 규칙 유지 — 벽 표면 법선(+X) 그대로")
+	# 직렬화 단일 규칙: 옛 저장 문서의 누운 법선(+Y)도 rot_y 방향의 세로로 스냅
+	var fixed_floor_n := SerializerRef.resolve_fixed_portal_normal(Vector3(0.0, 1.0, 0.0), 0.0)
+	var fixed_ceil_n := SerializerRef.resolve_fixed_portal_normal(Vector3(0.0, -1.0, 0.0), 180.0)
+	var fixed_wall_n := SerializerRef.resolve_fixed_portal_normal(Vector3(-1.0, 0.0, 0.0), 90.0)
+	check(fixed_floor_n.is_equal_approx(Vector3(0.0, 0.0, 1.0)) and fixed_ceil_n.is_equal_approx(Vector3(0.0, 0.0, -1.0)) and fixed_wall_n.is_equal_approx(Vector3(-1.0, 0.0, 0.0)), "직렬화 규칙: 바닥/천장 법선은 rot_y 방향 세로로 스냅, 벽 법선은 보존")
+	# 옛 문서(누운 portal_normal)를 그대로 변환해도 누운 포탈이 나오지 않는다
+	var legacy_doc := SerializerRef.make_default_stage("옛 누운 포탈")
+	var lp_it := SerializerRef.make_item("fixed_portal", Vector3(3.0, 1.2, -2.0), {"uid": "legacy_lying", "portal_color": "orange", "portal_scale": 1.5, "portal_normal": Vector3(0.0, 1.0, 0.0), "rot_y": 180.0})
+	legacy_doc["items"].append(lp_it)
+	var legacy_sd := SerializerRef.to_chamber_stage_data(legacy_doc)
+	var legacy_fp: Dictionary = legacy_sd["fixed_portals"][0]
+	check(absf((legacy_fp["normal"] as Vector3).y) < 0.01 and (legacy_fp["normal"] as Vector3).is_equal_approx(Vector3(0.0, 0.0, -1.0)) and absf(float(legacy_fp["scale"]) - 1.5) < 0.001, "옛 저장 문서의 누운 고정 포탈(+Y)도 로드 시 rot_y(180°) 방향 세로(-Z)로 바로 섬 · 배율 1.5x 유지")
+	# chamber 미리보기 노드가 세워진 basis로 생성되는지
+	var chk_fp: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chk_fp.build_stage(legacy_sd, false, true)
+	await process_frame
+	var preview_basis_ok := false
+	var obj_root := chk_fp.get_node_or_null("Objects")
+	if obj_root != null:
+		for ch in obj_root.get_children():
+			if str(ch.name).begins_with("FixedPortalPreview"):
+				var bb: Basis = (ch as Node3D).transform.basis
+				if absf(bb.y.y) > 0.95:
+					preview_basis_ok = true
+	check(preview_basis_ok, "스튜디오 고정 포탈 미리보기 노드도 세로 basis로 생성 (누운 프레임 미표시)")

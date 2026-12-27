@@ -86,8 +86,8 @@ func show_main_menu() -> void:
 	visible = true
 	_clear_content()
 
-	_add_title("포탈 크기 퍼즐 v1.1.0", UiThemeRef.CYAN, 30)
-	_add_subtitle("1인칭 3D 공간 비율 퍼즐 · 12개 본편 테스트룸 + 마인크레프트식 창작모드")
+	_add_title("포탈 크기 퍼즐 v1.4.0", UiThemeRef.CYAN, 30)
+	_add_subtitle("1인칭 3D 공간 비율 퍼즐 · 12개 본편 테스트룸 + 스튜디오(창작) 모드 기믹 17종·프리셋·템플릿")
 
 	var cleared_count := _count_cleared()
 	_add_subtitle("진행 현황: %d / %d 본편 테스트룸 클리어" % [cleared_count, LevelCatalogRef.TOTAL_STAGES], UiThemeRef.MINT)
@@ -97,7 +97,7 @@ func show_main_menu() -> void:
 		_add_button("이어하기 (테스트룸 %02d)" % last_stage, func(): emit_signal("start_game_requested", last_stage), UiThemeRef.CYAN)
 	_add_button("새로 시작 (테스트룸 01)", func(): emit_signal("start_game_requested", 1), UiThemeRef.MINT if cleared_count == 0 else UiThemeRef.INK)
 	_add_button("스테이지 선택 (본편 12 + 사용자 스테이지)", func(): show_stage_select("official"))
-	_add_button("창작모드 (1인칭 3D 블록 에디터)", func(): emit_signal("open_creative_mode_requested"), Color("#ffd166"))
+	_add_button("스튜디오 모드 (1인칭 3D 블록 에디터 · 프리셋)", func(): emit_signal("open_creative_mode_requested"), Color("#ffd166"))
 	_add_button("감도 · 조작 · 그래픽 설정", func(): show_settings(false))
 	if not (OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("ios")):
 		_add_button("게임 종료", func(): emit_signal("quit_requested"), UiThemeRef.RED)
@@ -197,7 +197,7 @@ func show_settings(from_pause: bool) -> void:
 	visible = true
 	_clear_content()
 
-	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.3.0)", UiThemeRef.CYAN, 22)
+	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.4.0)", UiThemeRef.CYAN, 22)
 	if _settings == null:
 		return
 	var is_mobile := SettingsRef.is_mobile_platform()
