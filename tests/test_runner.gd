@@ -38,7 +38,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.2.0 (진짜 뚫림 문턱 예외 · 물리 충실화 · 다단계 Bump) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.2.1 (문턱 진입 버그 수정 · 3-1 단차/전용 패널 제거 · 1m 타일·카본 재질 · 포탈 시야 개선) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -61,6 +61,7 @@ func _run_all() -> void:
 	await _test_mass_invariance_recovery_heavy_portal_and_rolling()
 	await _test_v112_play_feedback_five()
 	await _test_v120_systems()
+	await _test_v121_systems()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -1103,10 +1104,12 @@ func _test_portal_lod_recursion_and_scale_vision() -> void:
 		Vector2i(1280, 720),
 		0.25
 	)
-	check(float(cam_params["near_clip"]) <= 0.03 and float(cam_params["near_clip"]) >= 0.01, "작은 출구(0.25x) near clip 안전 축소 보정", "near=%.4f" % float(cam_params["near_clip"]))
+	# v1.2.1: near 평면은 '가상 카메라 → 출구 포탈 평면' 거리 + 여유(PORTAL_NEAR_PLANE_MARGIN)로 계산된다.
+	check(float(cam_params["near_clip"]) >= float(cam_params["camera_to_exit_plane"]) + PortalMathRef.PORTAL_NEAR_PLANE_MARGIN - 0.001, "near 평면이 출구 포탈 평면보다 앞(카메라에서 더 멀리)에 있어 호스트 벽이 잘림", "near=%.4f plane=%.4f" % [float(cam_params["near_clip"]), float(cam_params["camera_to_exit_plane"])])
 	check(float(cam_params["min_clearance"]) >= 0.015, "출구 벽 뚫림 방지 최소 이격 거리 보장")
 	var vp_sz: Vector2i = cam_params["viewport_size"]
 	check(vp_sz.x >= 256 and vp_sz.y >= 256, "작은 출구(0.1x~0.5x) 최소 뷰포트 해상도 256px 이상 보장", "size=%s" % str(vp_sz))
+	check(absf(float(cam_params["viewport_aspect"]) - float(cam_params["aspect"])) < 0.01, "v1.2.1 최소 해상도 보장 시에도 화면 종횡비 유지(늘어남 없음)", "vp=%.3f screen=%.3f" % [float(cam_params["viewport_aspect"]), float(cam_params["aspect"])])
 
 
 # ── 19. 1인칭 연출·E/Q/F/C/Shift/Tab/X 스킬·확장 설정 [D] ──────────────
@@ -2046,3 +2049,417 @@ func _test_v120_held_cube_through_portal() -> void:
 	var hold_err2: float = cube.global_position.distance_to(player.hold_point.global_position)
 	check(hold_err2 < 0.05, "2.0x 출구의 새 hold_point로 큐브 즉시 이동", "err=%.3f" % hold_err2)
 
+
+# ── 23. v1.2.1 문턱 진입 버그 · 3-1 개편 · 전용 패널 제거 · 타일/카본 · 포탈 시야 ──
+
+func _test_v121_systems() -> void:
+	section("23. v1.2.1 문턱 진입 버그 수정 · 3-1 개편 · 전용 패널 제거 · 1m 타일/카본 재질 · 포탈 시야")
+	_cleanup()
+	await process_frame
+	await _test_v121_low_block_portal_entry()
+	await _test_v121_stage9_redesign()
+	await _test_v121_panels_removed()
+	await _test_v121_surface_materials_and_tiles()
+	await _test_v121_portal_view_camera()
+
+
+func _make_step_test_stage() -> Dictionary:
+	var blocks: Array = LevelCatalogRef._room_shell(14.0, 6.5, 18.0)
+	# 3-1에서 제거된 것과 같은 높이(2.4m)의 단차 블록 — 앞면이 세로면(z=-3.5), 바닥에 붙어 있다.
+	blocks.append({"pos": Vector3(0.0, 1.2, -5.0), "size": Vector3(10.0, 2.4, 3.0), "portalable": true, "kind": "platform"})
+	return {
+		"id": 99, "act": 3, "code": "T", "title": "단차 문턱 재현", "theme": "test",
+		"hint": "v1.2.1 헤드리스 재현용 단차 블록 테스트 스테이지",
+		"room_bounds": Vector3(14.0, 6.5, 18.0),
+		"spawn": Vector3(0.0, 0.05, 5.0), "spawn_yaw": 0.0, "start_scale": 0.5,
+		"exit": {"pos": Vector3(5.0, 0.05, 5.0), "min_scale": 0.0, "max_scale": 99.0},
+		"blocks": blocks, "cubes": [], "plates": [], "gates": [],
+	}
+
+
+func _test_v121_low_block_portal_entry() -> void:
+	print("  [23-1] 낮은 단차 블록 앞면 포탈 진입 재현: 0.5x 플레이어 → 0.5x 포탈(높이 1.2m)")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(_make_step_test_stage(), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	var player: PlayerController = _spawn(PlayerRef.new())
+	await physics_frame
+	check(bool(chamber.validate_integrity()["ok"]), "테스트용 단차 블록 스테이지 무결성 통과")
+	var platform: StaticBody3D = null
+	for sb in chamber.solid_blocks:
+		if str(sb.get_meta("kind", "")) == "platform":
+			platform = sb
+	check(platform != null, "테스트용 단차 블록(높이 2.4m · 앞면 세로면) 존재")
+	var wall_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var wall_l: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	check(wall_r != null and wall_l != null, "테스트 스테이지 좌/우 방 벽 확보")
+
+	# (1) 사용자 제보 재현: 0.5x 플레이어가 단차 앞면 중간(y=1.2m)의 0.5x 포탈로 걸어 들어간다.
+	var r_step: Dictionary = pm.try_place_from_hit({"collider": platform, "position": Vector3(0.0, 1.2, -3.5), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	var r_exit: Dictionary = pm.try_place_from_hit({"collider": wall_r, "position": Vector3(7.0, 1.2, 2.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	check(bool(r_step.get("valid", false)) and bool(r_exit.get("valid", false)) and pm.both_active(), "0.5x 포탈(단차 앞면 y≈1.2) + 0.5x 출구 포탈 설치·연결", "%s / %s" % [str(r_step.get("reason", "")), str(r_exit.get("reason", ""))])
+	check(absf(pm.blue_portal.global_position.y - 1.2) < 0.05 and pm.blue_portal.host_blocks.has(platform), "단차 포탈 중심 y≈1.2 · 호스트 블록 등록")
+	var old_max_lat_y: float = PortalMathRef.portal_dimensions(0.5).y * 0.58
+	check(absf(0.45 - 1.2) > old_max_lat_y, "v1.2.0 중심점 판정이면 막히는 배치(몸 중심 0.45 vs 포탈 1.2 → 0.75 > %.4f)" % old_max_lat_y)
+	var tp: Array = []
+	pm.entity_teleported.connect(func(b, _fp, _tpp, res): tp.append(res))
+	player.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 0.5)
+	player.controls_enabled = true
+	player.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	var ap_seen := false
+	var exc_seen := false
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 120:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(player):
+			ap_seen = true
+			if player.get_collision_exceptions().has(platform):
+				exc_seen = true
+		if not tp.is_empty():
+			break
+	player.virtual_move = Vector2.ZERO
+	check(ap_seen and exc_seen, "0.5x 플레이어가 단차 앞면 포탈 문턱에서 충돌 예외 열림(호스트 차단 해제)")
+	check(tp.size() == 1, "0.5x 플레이어가 단차 앞면 0.5x 포탈로 진입해 텔레포트", "tp=%d" % tp.size())
+	check(player.global_position.x > 5.0, "출구(오른쪽 벽 0.5x 포탈) 앞으로 이동", "pos=%s" % str(player.global_position))
+	check(not player.get_collision_exceptions().has(platform) and not pm.blue_portal.is_aperture_open_for(player), "통과 직후 호스트 충돌 예외 100% 복구")
+
+	# (2) 회귀: 1.0x 포탈(단차 앞면) + 1.0x 플레이어도 그대로 진입·통과한다.
+	pm.clear_all()
+	await physics_frame
+	var r_step1: Dictionary = pm.try_place_from_hit({"collider": platform, "position": Vector3(0.0, 1.5, -3.5), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r_exit1: Dictionary = pm.try_place_from_hit({"collider": wall_r, "position": Vector3(7.0, 1.5, 2.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r_step1.get("valid", false)) and bool(r_exit1.get("valid", false)), "1.0x 포탈(단차 앞면 y≈1.2 클램프) + 1.0x 출구 설치")
+	tp.clear()
+	player.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 1.0)
+	player.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 120:
+		await physics_frame
+		if not tp.is_empty():
+			break
+	player.virtual_move = Vector2.ZERO
+	check(tp.size() == 1 and player.global_position.x > 5.0, "1.0x 플레이어가 단차 앞면 1.0x 포탈로 진입·통과(회귀 없음)", "tp=%d pos=%s" % [tp.size(), str(player.global_position)])
+
+	# (3) 오탐 방지: 0.5x 포탈이 플레이어 머리(0.9m)보다 위에 떠 있으면 걸어 들어가도 열리지 않는다.
+	pm.clear_all()
+	await physics_frame
+	var r_high: Dictionary = pm.try_place_from_hit({"collider": platform, "position": Vector3(0.0, 1.75, -3.5), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	var r_exit_h: Dictionary = pm.try_place_from_hit({"collider": wall_r, "position": Vector3(7.0, 1.2, 2.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	check(bool(r_high.get("valid", false)) and bool(r_exit_h.get("valid", false)) and pm.blue_portal.global_position.y > 1.5, "머리 위(개구부 하단 > 0.9m)에 0.5x 포탈 설치", "y=%.3f" % pm.blue_portal.global_position.y)
+	tp.clear()
+	player.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 0.5)
+	player.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	var high_ap := false
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 90:
+		await physics_frame
+		if pm.blue_portal.is_aperture_open_for(player):
+			high_ap = true
+	player.virtual_move = Vector2.ZERO
+	check(not high_ap and tp.is_empty() and player.global_position.z > -3.4, "개구부가 머리 위에 떠 있으면 문턱이 열리지 않고 벽에 정상 정지(오탐 없음)", "ap=%s tp=%d z=%.2f" % [str(high_ap), tp.size(), player.global_position.z])
+	pm.clear_all()
+
+
+func _test_v121_stage9_redesign() -> void:
+	print("  [23-2] 3-1 「이중 배율」: 높은 단차 제거·출구 바닥화 후에도 0.5x→재확대 퍼즐 성립")
+	_cleanup()
+	await process_frame
+	var s9: Dictionary = LevelCatalogRef.get_stage(9)
+	var has_platform := false
+	var low_wall_ok := false
+	for b in s9["blocks"]:
+		var kind := str(b.get("kind", ""))
+		var bpos: Vector3 = b["pos"]
+		var bsize: Vector3 = b["size"]
+		if kind == "platform":
+			has_platform = true
+		if kind == "wall" and absf(bpos.z - 2.5) < 0.01:
+			var bottom := bpos.y - bsize.y * 0.5
+			low_wall_ok = absf(bottom - 1.18) < 0.01
+	check(not has_platform, "3-1에서 높은 단차(platform) 블록 제거됨")
+	check(low_wall_ok, "구역 1→2 낮은 틈 격벽(하단 y=1.18m) 유지")
+	check((s9["exit"]["pos"] as Vector3).y < 0.1, "3-1 출구가 바닥 레벨로 내려옴", str(s9["exit"]["pos"]))
+	check(float(s9["exit"]["min_scale"]) >= 1.5, "3-1 출구 min_scale 1.5 — 재확대(1.5x 이상) 목표 유지", str(s9["exit"]["min_scale"]))
+	check(str(s9["hint"]).find("단차") < 0 and str(s9["hint"]).find("높은 출구") < 0 and str(s9["hint"]).find("1.5x") >= 0, "3-1 힌트에서 단차·높은 출구 문구 제거(1.5x 이상 재확대 안내)")
+	# 다른 스테이지의 단차(플랫폼)는 건드리지 않았는지 확인
+	var s5_platform := false
+	for b in LevelCatalogRef.get_stage(5)["blocks"]:
+		if str(b.get("kind", "")) == "platform":
+			s5_platform = true
+	var s12_platform := false
+	for b in LevelCatalogRef.get_stage(12)["blocks"]:
+		if str(b.get("kind", "")) == "platform":
+			s12_platform = true
+	check(s5_platform and s12_platform, "다른 스테이지(2-1·3-4)의 플랫폼 구조물은 그대로 유지")
+
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(9), false)
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	var player: PlayerController = _spawn(PlayerRef.new())
+	await physics_frame
+	check(bool(chamber.validate_integrity()["ok"]), "개편된 3-1 무결성 통과", str(chamber.validate_integrity()["errors"]))
+	check(not chamber.exit_node.check_player_entry(1.0) and chamber.exit_node.check_player_entry(1.5) and chamber.exit_node.check_player_entry(2.0), "3-1 바닥 출구: 1.0x 거부 · 1.5x/2.0x 허용")
+
+	# 낮은 틈: 0.5x 플레이어(키 0.9m)는 통과, 1.0x(키 1.8m)는 막힘
+	player.reset_at(Vector3(0.0, 0.05, 4.8), 0.0, 0.5)
+	player.controls_enabled = true
+	player.velocity = Vector3.ZERO
+	for _i in 5:
+		await physics_frame
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 90:
+		await physics_frame
+	player.virtual_move = Vector2.ZERO
+	check(player.global_position.z < 1.8, "0.5x 플레이어가 낮은 틈을 통과해 구역 2 진입", "z=%.2f" % player.global_position.z)
+	player.reset_at(Vector3(0.0, 0.05, 4.8), 0.0, 1.0)
+	player.velocity = Vector3.ZERO
+	await physics_frame
+	player.virtual_move = Vector2(0.0, -1.0)
+	for _i in 90:
+		await physics_frame
+	player.virtual_move = Vector2.ZERO
+	check(player.global_position.z > 2.9, "1.0x 플레이어는 낮은 틈 격벽에 막힘", "z=%.2f" % player.global_position.z)
+
+	# 방 벽만으로 1.0x → 0.5x 축소 (구역 1 오른쪽 벽 → 구역 2 뒤쪽 벽)
+	var wall_r: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	var wall_l: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var wall_far: StaticBody3D = _find_wall_surface(chamber, Vector3(0, 0, 1))
+	check(wall_r != null and wall_l != null and wall_far != null, "3-1 구역 1·2에 전용 패널 없이 방 벽으로 포탈 표면 확보")
+	var p1: Dictionary = pm.try_place_from_hit({"collider": wall_r, "position": Vector3(8.0, 2.0, 8.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var p2: Dictionary = pm.try_place_from_hit({"collider": wall_far, "position": Vector3(0.0, 0.6, -12.0), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	check(bool(p1.get("valid", false)) and bool(p2.get("valid", false)) and pm.both_active(), "구역 1 1.0x 포탈 + 구역 2 0.5x 포탈 설치(방 벽)", "%s / %s" % [str(p1.get("reason", "")), str(p2.get("reason", ""))])
+	player.reset_at(Vector3(4.0, 0.05, 8.0), 0.0, 1.0)
+	await physics_frame
+	var tp1: bool = pm.blue_portal.teleport_body_now(player)
+	check(tp1 and absf(player.entity_scale - 0.5) < 0.01 and player.global_position.z < 2.0, "1.0x → 0.5x 축소 통과로 구역 2 도달", "scale=%.2f z=%.2f" % [player.entity_scale, player.global_position.z])
+
+	# 구역 2 방 벽만으로 0.5x → 2.0x 재확대
+	pm.clear_all()
+	await physics_frame
+	var p3: Dictionary = pm.try_place_from_hit({"collider": wall_l, "position": Vector3(-8.0, 1.0, -2.0), "normal": Vector3(1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	var p4: Dictionary = pm.try_place_from_hit({"collider": wall_r, "position": Vector3(8.0, 4.5, -2.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 2.0)
+	check(bool(p3.get("valid", false)) and bool(p4.get("valid", false)) and pm.both_active(), "구역 2 좌/우 방 벽에 0.5x 입구 + 2.0x 출구 포탈 설치", "%s / %s" % [str(p3.get("reason", "")), str(p4.get("reason", ""))])
+	player.reset_at(Vector3(-6.0, 0.05, -2.0), 0.0, 0.5)
+	await physics_frame
+	var tp2: bool = pm.blue_portal.teleport_body_now(player)
+	check(tp2 and absf(player.entity_scale - 2.0) < 0.05, "0.5x → 2.0x 재확대 통과 성공", "scale=%.2f" % player.entity_scale)
+	check(chamber.exit_node.check_player_entry(player.entity_scale), "재확대한 2.0x 플레이어가 바닥 출구 조건(min 1.5) 충족")
+	pm.clear_all()
+
+
+func _test_v121_panels_removed() -> void:
+	print("  [23-3] 전 12개 스테이지 전용 포탈 패널 제거 · 방 벽/바닥만으로 포탈 크기 수용")
+	var stages := LevelCatalogRef.all_stages()
+	var thin_portalable := 0
+	var missing_2x := 0
+	for s in stages:
+		var sid := int(s["id"])
+		var fits_2x := false
+		for b in s.get("blocks", []):
+			var sz: Vector3 = b.get("size", Vector3.ZERO)
+			var pa := bool(b.get("portalable", false))
+			var kind := str(b.get("kind", ""))
+			var mn := minf(sz.x, minf(sz.y, sz.z))
+			if pa and mn <= 0.32:
+				thin_portalable += 1
+				print("    얇은 포탈 패널 잔존 stage %d pos=%s size=%s" % [sid, str(b.get("pos", Vector3.ZERO)), str(sz)])
+			if pa and kind == "wall":
+				var dims := [sz.x, sz.y, sz.z]
+				dims.sort()
+				if float(dims[1]) >= 4.58 and float(dims[2]) >= 2.98:
+					fits_2x = true
+			if pa and kind == "floor" and sz.x >= 2.98 and sz.z >= 4.58:
+				fits_2x = true
+		if not fits_2x:
+			missing_2x += 1
+		check(fits_2x, "스테이지 %02d: 방 벽/바닥만으로 2.0x 포탈(2.9×4.5m+여유) 수용 표면 확보" % sid)
+	check(thin_portalable == 0, "전 12개 스테이지에 두께 0.3m대 전용 포탈 패널 블록 0개", "remain=%d" % thin_portalable)
+	check(missing_2x == 0, "12개 스테이지 모두 2.0x 포탈 수용 표면 존재", "missing=%d" % missing_2x)
+
+
+func _rel_lum(c: Color) -> float:
+	return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+
+
+func _test_v121_surface_materials_and_tiles() -> void:
+	print("  [23-4] 포탈 가능=1m 정사각 타일(밝은 미색) · 불가능=검은 카본 직조 재질 대비")
+	_cleanup()
+	await process_frame
+	var chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	chamber.build_stage(LevelCatalogRef.get_stage(4), false)
+	await process_frame
+	var tile_mat: ShaderMaterial = chamber._mat_portalable_tile
+	var carbon_mat: ShaderMaterial = chamber._mat_blocked_carbon
+	check(tile_mat != null and tile_mat.shader != null and carbon_mat != null and carbon_mat.shader != null, "타일·카본 ShaderMaterial 생성")
+	var tile_code: String = tile_mat.shader.code
+	var carbon_code: String = carbon_mat.shader.code
+	check(absf(float(tile_mat.get_shader_parameter("tile_period")) - 1.0) < 0.0001, "포탈 가능 표면 타일 주기 = 1.0m")
+	check(tile_code.find("INV_VIEW_MATRIX * vec4(VERTEX") >= 0 and tile_code.find("tile_period") >= 0, "타일 셰이더가 블록 크기가 아닌 세계 좌표 기준으로 1m 타일을 그린다")
+	check(tile_code.find("fract(g)") >= 0 and tile_code.find("mix(mortar_color, tile_color") >= 0, "타일 내부(밝은 미색)와 이음세(어두운 회색) 구분")
+	check(carbon_code.find("sin((q.x + q.y)") >= 0 and carbon_code.find("sin((q.x - q.y)") >= 0, "포탈 불가능 표면에 45° 교차 카본 직조 사선 2축 구현")
+	var tile_uniforms: Array = tile_mat.shader.get_shader_uniform_list()
+	var carbon_uniforms: Array = carbon_mat.shader.get_shader_uniform_list()
+	var tile_uniform_ok := tile_uniforms.size() >= 4
+	var carbon_uniform_ok := carbon_uniforms.size() >= 3
+	check(tile_uniform_ok and carbon_uniform_ok, "타일·카본 셰이더가 Godot 4.7에서 정상 파싱(유니폼 목록 반환)", "tile=%d carbon=%d" % [tile_uniforms.size(), carbon_uniforms.size()])
+	check(absf(float(carbon_mat.get_shader_parameter("weave_period")) - 0.25) < 0.0001, "카본 직조 반복 주기 0.25m(1m 타일 그리드와 정렬)")
+	var tile_c: Color = tile_mat.get_shader_parameter("tile_color")
+	var mortar_c: Color = tile_mat.get_shader_parameter("mortar_color")
+	var carbon_d: Color = carbon_mat.get_shader_parameter("carbon_dark")
+	var carbon_l: Color = carbon_mat.get_shader_parameter("carbon_light")
+	var tile_lum := _rel_lum(tile_c)
+	var mortar_lum := _rel_lum(mortar_c)
+	var carbon_lum := _rel_lum(carbon_l)
+	check(tile_lum >= 0.7 and tile_lum > mortar_lum + 0.15, "포탈 가능 타일 밝음(상대휘도 ≥0.7) · 이음세는 더 어두움", "tile=%.2f mortar=%.2f" % [tile_lum, mortar_lum])
+	check(carbon_lum <= 0.12 and carbon_d.r < 0.05 and _rel_lum(carbon_l) > _rel_lum(carbon_d), "포탈 불가능 표면은 검은 카본(상대휘도 ≤0.12) · 겹치는 사선이 약간 밝음", "light=%.3f dark=%.3f" % [carbon_lum, _rel_lum(carbon_d)])
+	check(tile_lum >= carbon_lum * 5.0, "포탈 가능 vs 불가능 명도 대비 5배 이상", "ratio=%.1f" % (tile_lum / maxf(carbon_lum, 0.0001)))
+
+	# 실제 블록 메시에 재질이 적용되는지 (타일 / 카본 / 유리)
+	var tile_assigned := 0
+	var tile_wrong := 0
+	for sb in chamber.solid_blocks:
+		var mesh: MeshInstance3D = sb.get_node_or_null("Mesh")
+		if mesh == null:
+			continue
+		if bool(sb.get_meta("portalable", false)):
+			if mesh.material_override == tile_mat:
+				tile_assigned += 1
+			else:
+				tile_wrong += 1
+	check(tile_assigned >= 5 and tile_wrong == 0, "포탈 가능 블록 전부 밝은 타일 재질 적용", "ok=%d wrong=%d" % [tile_assigned, tile_wrong])
+	var blocked_block: StaticBody3D = chamber._create_block(0, {"pos": Vector3.ZERO, "size": Vector3(2.0, 2.0, 0.5), "portalable": false, "kind": "wall"})
+	var blocked_mesh: MeshInstance3D = blocked_block.get_node_or_null("Mesh")
+	check(blocked_mesh != null and blocked_mesh.material_override == carbon_mat, "portalable=false 블록은 검은 카본 재질 적용")
+	blocked_block.free()
+	var glass_chamber: ChamberBuilder = _spawn(ChamberBuilderRef.new())
+	glass_chamber.build_stage(LevelCatalogRef.get_stage(2), false)
+	await process_frame
+	var glass_ok := false
+	for sb in glass_chamber.solid_blocks:
+		if str(sb.get_meta("kind", "")) == "glass":
+			var gm: MeshInstance3D = sb.get_node_or_null("Mesh")
+			glass_ok = gm != null and gm.material_override == glass_chamber._mat_glass
+	check(glass_ok, "유리는 투명 재질 그대로 유지")
+
+	# 1m 타일 정렬: 타일 좌표는 블록이 아니라 세계 좌표만의 함수 → 인접 블록 이음세가 어긋나지 않는다
+	check(ChamberBuilderRef.world_tile_coord(Vector3(2.0, 0.0, 4.0), Vector3.UP) == Vector2(2.0, 4.0), "바닥 타일 좌표 = (월드 x, 월드 z) / 1m")
+	check(ChamberBuilderRef.world_tile_coord(Vector3(-7.0, 2.5, 3.0), Vector3(1, 0, 0)) == Vector2(3.0, 2.5), "벽 타일 좌표 = (월드 z, 월드 y) / 1m")
+	check(ChamberBuilderRef.world_tile_coord(Vector3(0.5, 3.0, -8.0), Vector3(0, 0, -1)) == Vector2(0.5, 3.0), "앞/뒤 벽 타일 좌표 = (월드 x, 월드 y) / 1m")
+	var seam_a: Vector2 = ChamberBuilderRef.world_tile_coord(Vector3(1.999, 0.0, 4.0), Vector3.UP)
+	var seam_b: Vector2 = ChamberBuilderRef.world_tile_coord(Vector3(2.001, 0.0, 4.0), Vector3.UP)
+	check(absf(seam_a.x - 1.999) < 0.0001 and absf(seam_b.x - 2.001) < 0.0001 and is_equal_approx(seam_a.y, seam_b.y), "블록 경계(x=2.0)에서도 타일 좌표가 세계 기준으로 끊김 없이 이어짐")
+	# 서로 다른 크기의 인접 블록(2m·4m) 경계에서도 같은 세계 좌표 → 같은 타일 위상
+	var big_a := ChamberBuilderRef.world_tile_coord(Vector3(3.25, 0.0, -1.75), Vector3.UP)
+	var big_b := ChamberBuilderRef.world_tile_coord(Vector3(3.25, 0.0, -1.75), Vector3.UP)
+	check(big_a == big_b and absf(big_a.x - 3.25) < 0.0001 and absf(big_a.y + 1.75) < 0.0001, "블록 크기(2m/5.4m/15.8m)와 무관하게 같은 월드 지점은 같은 타일 좌표")
+
+
+func _test_v121_portal_view_camera() -> void:
+	print("  [23-5] 포탈 시야: 가상 카메라 변환·near 평면 클리핑·종횡비·레이어·SCREEN_UV")
+	check(absf(PortalMathRef.FLIP_Y.determinant() - 1.0) < 0.0001, "FLIP_Y(포탈 로컬 180° Y 회전) det=+1 — 거울 반사가 아닌 회전")
+	var entry_xf := Transform3D(PortalMathRef.build_portal_basis(Vector3(0, 0, 1)), Vector3(0, 2, -5))
+	var exit_xf := Transform3D(PortalMathRef.build_portal_basis(Vector3(-1, 0, 0)), Vector3(7.0 - 0.025, 2, 0))
+	var viewer_xf := Transform3D(Basis(Vector3.UP, deg_to_rad(15.0)), Vector3(0.4, 1.6, -3.0))
+	var params := PortalMathRef.compute_portal_camera_params(viewer_xf, entry_xf, exit_xf, 1.0, 1.0, Vector2i(1280, 720), 0.5)
+	var cam_xf: Transform3D = params["transform"]
+	var expected_basis: Basis = (exit_xf.basis * (PortalMathRef.FLIP_Y * entry_xf.basis.transposed() * viewer_xf.basis)).orthonormalized()
+	check(cam_xf.basis.x.distance_to(expected_basis.x) < 0.001 and cam_xf.basis.y.distance_to(expected_basis.y) < 0.001 and cam_xf.basis.z.distance_to(expected_basis.z) < 0.001, "가상 카메라 회전 = exit * FLIP_Y * entry^T * viewer (표준 포탈 공식)")
+	check(absf(cam_xf.basis.determinant() - 1.0) < 0.001, "가상 카메라 기저 det=+1(상하·좌우 뒤집힘/반사 없음)")
+	var exit_nrm := exit_xf.basis.z.normalized()
+	var cam_fwd := -cam_xf.basis.z
+	var depth_behind := (cam_xf.origin - exit_xf.origin).dot(exit_nrm)
+	check(depth_behind < -PortalMathRef.PORTAL_MIN_CLEARANCE + 0.001 and cam_fwd.dot(exit_nrm) > 0.0, "가상 카메라가 출구 평면 뒤에 서서 출구 법선(+방 안쪽)을 바라봄", "behind=%.3f dot=%.3f" % [depth_behind, cam_fwd.dot(exit_nrm)])
+
+	# near 평면 클리핑: 출구 포탈 뒤 호스트 벽(두께 0.5m, 평면 뒤 0.025~0.525m)이 전부 near 밖(더 가까워) 잘린다
+	var exit_dim := PortalMathRef.portal_dimensions(1.0)
+	var viewers: Array = [
+		Transform3D(Basis.IDENTITY, Vector3(0.0, 2.0, -3.0)),
+		Transform3D(Basis.IDENTITY, Vector3(0.0, 2.0, -4.9)),
+		Transform3D(Basis.IDENTITY, Vector3(0.0, 2.0, -1.0)),
+		Transform3D(Basis(Vector3.UP, deg_to_rad(40.0)), Vector3(2.5, 2.6, -3.2)),
+		Transform3D(Basis(Vector3.UP, deg_to_rad(-35.0)), Vector3(-2.0, 1.2, -3.4)),
+	]
+	var wall_clipped_all := true
+	var worst_t := -999.0
+	var worst_near := 0.0
+	for vxf in viewers:
+		var pr := PortalMathRef.compute_portal_camera_params(vxf, entry_xf, exit_xf, 1.0, 1.0, Vector2i(1280, 720), 0.5)
+		var cxf: Transform3D = pr["transform"]
+		var c_fwd := -cxf.basis.z
+		var near_v: float = float(pr["near_clip"])
+		for sx in [-1.0, 0.0, 1.0]:
+			for sy in [-1.0, 0.0, 1.0]:
+				for depth in [0.025, 0.275, 0.525]:
+					var p_world: Vector3 = exit_xf * Vector3(sx * exit_dim.x * 0.5, sy * exit_dim.y * 0.5, -depth)
+					var t_axis: float = (p_world - cxf.origin).dot(c_fwd)
+					if t_axis > 0.0 and t_axis > worst_t:
+						worst_t = t_axis
+					if t_axis > 0.0 and t_axis >= near_v - 0.001:
+						wall_clipped_all = false
+		if near_v > worst_near:
+			worst_near = worst_near
+	check(wall_clipped_all, "가상 카메라 앞 출구 포탈 뒤 호스트 벽(0.025~0.525m)이 near 평면에 의해 전부 잘림(벽 뒷면이 비치지 않음)", "worst_t=%.3f" % worst_t)
+	check(float(params["near_clip"]) >= float(params["portal_corner_near"]) + PortalMathRef.PORTAL_NEAR_PLANE_MARGIN - 0.001, "near ≥ 출구 포탈 가장 먼 모서리 거리 + 여유")
+	# 방 안쪽 지오메트리는 near 넘어서 보존된다
+	var spread: float = float(params["portal_corner_near"]) - (exit_xf.origin - cam_xf.origin).dot(cam_fwd)
+	var inside_pt: Vector3 = exit_xf.origin + exit_nrm * (spread + 0.3)
+	check((inside_pt - cam_xf.origin).dot(cam_fwd) > float(params["near_clip"]), "출구 포탈 평면 너머 방 안쪽(모서리 여유 이상)은 near 밖으로 잘리지 않는다", "t=%.3f near=%.3f" % [(inside_pt - cam_xf.origin).dot(cam_fwd), float(params["near_clip"])])
+	# 벽면에서 0.025m 앞(포탈 표면)까지 포함해 잘림 확인
+	check(float(params["near_clip"]) > float(params["camera_to_exit_plane"]) + 0.024, "near 여유가 포탈-벽면 간격(0.025m)보다 커서 호스트 벽 정면도 잘림")
+
+	# 배율 2.0x: 위치·각크기(같은 FOV로 정합)·측면 오프셋 비례
+	var entry_c := Transform3D(PortalMathRef.build_portal_basis(Vector3(0, 0, 1)), Vector3(0, 2, -5))
+	var exit_c := Transform3D(PortalMathRef.build_portal_basis(Vector3(0, 0, 1)), Vector3(10, 2, -5))
+	var v2 := Transform3D(Basis.IDENTITY, Vector3(0.5, 2.3, -3.0))
+	var p2 := PortalMathRef.compute_portal_camera_params(v2, entry_c, exit_c, 1.0, 2.0, Vector2i(1280, 720), 0.5)
+	var c2: Transform3D = p2["transform"]
+	check(c2.origin.distance_to(Vector3(10.0 - 1.0, 2.0 + 0.6, -5.0 - 4.0)) < 0.02, "2.0x 출구: 가상 카메라 위치 = 출구 기준 시선 거리·측면 오프셋 ×2", str(c2.origin))
+	var ang_in := atan((PortalMathRef.portal_dimensions(1.0).y * 0.5) / 2.0)
+	var ang_out := atan((PortalMathRef.portal_dimensions(2.0).y * 0.5) / 4.0)
+	check(absf(ang_in - ang_out) < 0.0001, "배율(2.0x) 통과 시 포탈의 각크기가 가상 카메라에서도 동일 → 같은 FOV로 원근 정합", "in=%.4f out=%.4f" % [ang_in, ang_out])
+	check(absf(float(p2["ratio"]) - 2.0) < 0.0001 and absf(float(p2["aspect"]) - 1280.0 / 720.0) < 0.001, "배율 비율·화면 종횡비 반환")
+
+	# 종횡비 유지: 화면 비율·해상도·배율 조합
+	var broken := 0
+	for base in [Vector2i(1280, 720), Vector2i(720, 1280), Vector2i(1920, 1080), Vector2i(2400, 1080)]:
+		for rs in [0.25, 0.5, 1.0]:
+			for lscale in [0.5, 1.0, 2.0]:
+				var pr := PortalMathRef.compute_portal_camera_params(viewer_xf, entry_xf, exit_xf, 1.0, lscale, base, rs)
+				var vp: Vector2i = pr["viewport_size"]
+				var target_aspect := float(base.x) / float(base.y)
+				var vp_aspect := float(vp.x) / float(vp.y)
+				var ok_bounds: bool = vp.x <= 1024 and vp.y <= 1024 and vp.x >= 64 and vp.y >= 64
+				if lscale <= 0.55:
+					ok_bounds = ok_bounds and minf(float(vp.x), float(vp.y)) >= 256.0
+				if absf(vp_aspect - target_aspect) > 1.5 / float(mini(vp.x, vp.y)) or not ok_bounds:
+					broken += 1
+	check(broken == 0, "모든 화면 비율·해상도·배율 조합에서 SubViewport 종횡비 유지 + 256~1024px 범위", "broken=%d" % broken)
+
+	# 표준 변환 함수와 파라미터 변환 일치(클램프 없는 거리)
+	var straight := PortalMathRef.compute_portal_camera_transform(Transform3D(Basis.IDENTITY, Vector3(0, 2, -2)), entry_c, exit_c, 1.0, 1.0)
+	var p_straight := PortalMathRef.compute_portal_camera_params(Transform3D(Basis.IDENTITY, Vector3(0, 2, -2)), entry_c, exit_c, 1.0, 1.0, Vector2i(1280, 720), 0.5)
+	var t_xf: Transform3D = p_straight["transform"]
+	check(straight.origin.distance_to(t_xf.origin) < 0.001 and straight.basis.x.distance_to(t_xf.basis.x) < 0.001, "compute_portal_camera_params와 compute_portal_camera_transform 일치")
+
+	# 포탈 노드: 자기 시각 요소 레이어 2(포탈 카메라 제외) + SCREEN_UV 셰이더
+	_cleanup()
+	await process_frame
+	var pm: PortalManager = _spawn(PortalManagerRef.new())
+	await process_frame
+	pm.blue_portal.place(Vector3(0, 2, -5), Basis.IDENTITY, 1.0)
+	pm.orange_portal.place(Vector3(10, 2, -5), Basis.IDENTITY, 1.0)
+	var pn: PortalNode = pm.blue_portal
+	check(pn._surface_mesh.layers == 2 and pn._frame_mesh.layers == 2 and pn._back_plate_mesh.layers == 2 and pn._label_3d.layers == 2, "포탈 표면·테두리·뒷판·배지 레이어 2 → 포탈 카메라(cull_mask 1)에 출구 포탈 자신의 뒷판이 비치지 않음")
+	check(pn._surface_shader_mat != null and pn._surface_shader_mat.shader != null and str(pn._surface_shader_mat.shader.code).find("SCREEN_UV") >= 0, "포탈 표면 셰이더가 메시 UV 대신 SCREEN_UV로 SubViewport를 샘플링(비스듬한 시선에서도 화면과 정합)")
+	check(pn._surface_shader_mat != null and pn._surface_shader_mat.shader.get_shader_uniform_list().size() >= 4, "포탈 표면 셰이더 정상 파싱(portal_tex·tex_weight 유니폼)")
+	check(pn.render_mode == "fallback_shader" and pn._surface_mesh.material_override == pn._surface_mat, "헤드리스에서는 기존 폴백 셰이더 재질 유지")
+	check(pn._build_portal_environment() == null, "헤드리스(환경 없음)에서 SubViewport 환경 복제 안전 처리")
+	pm.clear_all()

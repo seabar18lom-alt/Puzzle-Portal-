@@ -26,6 +26,29 @@ const APERTURE_BACK_LIMIT_HELD := 8.0 # 들고 있는 큐브는 플레이어가 
 const APERTURE_CONTACT_MARGIN := 0.08 # 호스트 표면에 닿기 전에 미리 예외를 연다
 const APERTURE_FALL_RECOVERY_Y := -10.0 # 예외 중 맵 밖으로 추락하면 직전 안전 위치로 복구(최저 바닥 -6m 보다 아래)
 const APERTURE_EJECT_PUSH := 0.35
+## v1.2.1: 몸집을 고려한 문턱 가로/세로 허용 비율
+## - 가로: 포탈 폭 안쪽 + 몸 반지름의 25%까지
+## - 세로: 몸 높이의 25% 이상이 포탈 개구부와 겹치면 문턱이 열린다(작은 플레이어가 높은 포탈 앞에서 막히던 문제)
+const APERTURE_LATERAL_RADIUS_FRACTION := 0.25
+const APERTURE_MIN_VERTICAL_OVERLAP := 0.25
+
+## v1.2.1: 포탈 표면 셰이더 — 메시 UV(포탈 사각형에 화면 전체를 늘려 붙이던 방식) 대신
+## 메인 화면의 SCREEN_UV로 SubViewport 텍스처를 샘플링해, 어떤 각도로 보더라도
+## 가상 카메라 시점과 정확히 맞물리는 '창문'처럼 보이게 한다.
+const PORTAL_SURFACE_SHADER_CODE := """shader_type spatial;
+render_mode unshaded, cull_disabled, shadows_disabled;
+
+uniform sampler2D portal_tex : source_color, filter_linear, repeat_disable;
+uniform float tex_weight : hint_range(0.0, 1.0) = 0.0;
+uniform float pulse : hint_range(0.0, 1.0) = 0.5;
+uniform vec4 accent_color : source_color = vec4(0.243, 0.784, 1.0, 1.0);
+
+void fragment() {
+	vec3 glow = accent_color.rgb * (0.55 + 0.25 * pulse);
+	vec3 view_col = texture(portal_tex, SCREEN_UV).rgb;
+	ALBEDO = mix(glow, view_col, clamp(tex_weight, 0.0, 1.0));
+}
+"""
 
 signal body_teleported(body: Node3D, from_portal: PortalNode, to_portal: PortalNode, result: Dictionary)
 signal body_blocked_too_large(body: Node3D, entity_scale: float, portal_scale: float)
@@ -55,6 +78,7 @@ var _trigger_shape: CollisionShape3D
 var _sub_viewport: SubViewport
 var _portal_cam: Camera3D
 var _surface_mat: StandardMaterial3D
+var _surface_shader_mat: ShaderMaterial
 var _frame_mat: StandardMaterial3D
 var _label_3d: Label3D
 var _pulse_time: float = 0.0
@@ -93,6 +117,9 @@ func accent_color() -> Color:
 
 
 func _build_visuals() -> void:
+	# v1.2.1: 포탈 자신의 시각 요소(테두리·뒷판·배지·표면)는 레이어 2로 둔다.
+	# 메인/에디터 카메라(cull_mask 1|2)에는 보이고, 포탈 SubViewport 카메라(cull_mask 1)에는
+	# 출구 포탈 자신의 뒷판·테두리가 비치지 않는다(가상 카메라가 벽 뒤에서 출구 포탈을 통해 방을 본다).
 	_frame_mat = StandardMaterial3D.new()
 	_frame_mat.albedo_color = accent_color()
 	_frame_mat.emission_enabled = true
@@ -106,10 +133,12 @@ func _build_visuals() -> void:
 
 	_frame_mesh = MeshInstance3D.new()
 	_frame_mesh.name = "PortalFrameMesh"
+	_frame_mesh.layers = 2
 	frame_root.add_child(_frame_mesh)
 
 	_back_plate_mesh = MeshInstance3D.new()
 	_back_plate_mesh.name = "BackPlateMesh"
+	_back_plate_mesh.layers = 2
 	var back_mat := StandardMaterial3D.new()
 	back_mat.albedo_color = accent_color() * Color(0.18, 0.22, 0.30, 1.0)
 	back_mat.emission_enabled = true
@@ -124,6 +153,13 @@ func _build_visuals() -> void:
 	_surface_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_surface_mat.albedo_color = Color.WHITE
 
+	_surface_shader_mat = ShaderMaterial.new()
+	var surf_shader := Shader.new()
+	surf_shader.code = PORTAL_SURFACE_SHADER_CODE
+	_surface_shader_mat.shader = surf_shader
+	_surface_shader_mat.set_shader_parameter("accent_color", accent_color())
+	_surface_shader_mat.set_shader_parameter("tex_weight", 0.0)
+
 	_surface_mesh = MeshInstance3D.new()
 	_surface_mesh.name = "PortalSurfaceMesh"
 	_surface_mesh.material_override = _surface_mat
@@ -133,6 +169,7 @@ func _build_visuals() -> void:
 
 	_label_3d = Label3D.new()
 	_label_3d.name = "ScaleBadge"
+	_label_3d.layers = 2
 	_label_3d.pixel_size = 0.008
 	_label_3d.font_size = 38
 	_label_3d.modulate = accent_color()
@@ -189,10 +226,32 @@ func _ensure_subviewport() -> bool:
 	_portal_cam.fov = synced_fov
 	_portal_cam.near = last_near_clip
 	_portal_cam.far = 120.0
-	# 재귀 깊이 1 강제: 레이어 1 월드만 촬영하여 포탈 표면(레이어 2) 재귀 차단
+	# 재귀 깊이 1 강제: 레이어 1 월드만 촬영하여 포탈 표면·테두리(레이어 2) 재귀 차단
 	_portal_cam.cull_mask = 1
+	# v1.2.1: 메인 뷰포트가 한 번 톤매핑한 포탈 텍스처를 다시 톤매핑하지 않도록
+	# SubViewport는 선형 톤매핑 환경을 쓴다(이중 톤매핑으로 어둡고 뿌옇게 보이던 문제).
+	var portal_env := _build_portal_environment()
+	if portal_env != null:
+		_portal_cam.environment = portal_env
 	_sub_viewport.add_child(_portal_cam)
 	return true
+
+
+## v1.2.1: 세계 환경을 복제해 톤매핑만 선형으로 바꾼 SubViewport 전용 환경.
+func _build_portal_environment() -> Environment:
+	if not is_inside_tree():
+		return null
+	var vp := get_viewport()
+	if vp == null:
+		return null
+	var world := vp.find_world_3d()
+	if world == null or world.environment == null:
+		return null
+	var env: Environment = world.environment.duplicate()
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.glow_enabled = false
+	env.adjustment_enabled = false
+	return env
 
 
 func _release_subviewport() -> void:
@@ -237,7 +296,9 @@ func _rebuild_geometry() -> void:
 
 	if _trigger_shape != null and _trigger_shape.shape is BoxShape3D:
 		var box: BoxShape3D = _trigger_shape.shape
-		box.size = Vector3(w * 0.94, h * 0.94, maxf(0.85 * portal_scale, 0.65))
+		# v1.2.1: 트리거 단면을 포탈 개구부와 같은 폭·높이로 둔다.
+		# (작은 플레이어의 머리끝이 개구부 아래쪽에 걸쳐도 Area3D가 놓치지 않는다)
+		box.size = Vector3(w, h, maxf(0.85 * portal_scale, 0.65))
 		_trigger_shape.position = Vector3(0.0, 0.0, box.size.z * 0.35)
 
 	if _label_3d != null:
@@ -515,19 +576,20 @@ func _refresh_render_mode() -> void:
 	)
 	if want_vp and _ensure_subviewport():
 		var vp_tex := _sub_viewport.get_texture()
-		if vp_tex != null:
+		if vp_tex != null and _surface_shader_mat != null:
 			render_mode = "subviewport"
 			_sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-			_surface_mat.albedo_texture = vp_tex
-			# 0.4초 열림 연출: 발광 볼텍스 색에서 선명한 투과 뷰로 블렌드
-			var g := clampf(synced_gamma, 0.5, 2.0)
-			var target_col := Color(g, g, g, 1.0)
-			_surface_mat.albedo_color = accent_color().lerp(target_col, clampf(lod_open_progress, 0.0, 1.0))
+			_surface_shader_mat.set_shader_parameter("portal_tex", vp_tex)
+			_surface_shader_mat.set_shader_parameter("accent_color", accent_color())
+			_surface_shader_mat.set_shader_parameter("tex_weight", clampf(lod_open_progress, 0.0, 1.0))
+			_surface_mesh.material_override = _surface_shader_mat
 			return
 	render_mode = "fallback_shader"
 	if _sub_viewport != null and is_instance_valid(_sub_viewport):
 		_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_surface_mat.albedo_texture = null
+	if _surface_mesh != null:
+		_surface_mesh.material_override = _surface_mat
 	var tint := accent_color()
 	if is_placed and linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed:
 		_surface_mat.albedo_color = tint.lightened(0.25)
@@ -582,6 +644,9 @@ func _process(delta: float) -> void:
 		var base := accent_color()
 		var bright := (0.65 + 0.22 * sin(_pulse_time * 5.2)) if linked_ok else 0.25
 		_surface_mat.albedo_color = base * Color(bright, bright, bright, 1.0)
+	elif render_mode == "subviewport" and _surface_shader_mat != null:
+		_surface_shader_mat.set_shader_parameter("tex_weight", clampf(lod_open_progress, 0.0, 1.0))
+		_surface_shader_mat.set_shader_parameter("pulse", 0.65 + 0.22 * sin(_pulse_time * 5.2))
 
 
 func _physics_process(delta: float) -> void:
@@ -635,8 +700,6 @@ func _physics_process(delta: float) -> void:
 ## - 문턱 밖/뒤로 이탈, 낙하 이탈 시 즉시 예외 복구(필요하면 호스트 앞으로 빼냄)
 func _update_apertures(present: Dictionary) -> void:
 	var dim := PortalMathRef.portal_dimensions(portal_scale)
-	var max_lat_x := dim.x * 0.55
-	var max_lat_y := dim.y * 0.58
 	var nrm := global_transform.basis.z.normalized()
 	var ids: Array = present.keys()
 	for id in _aperture_bodies.keys():
@@ -668,7 +731,7 @@ func _update_apertures(present: Dictionary) -> void:
 				(body as CharacterBody3D).velocity = Vector3.ZERO
 			body.global_position = safe
 			continue
-		var should_open := _should_open_aperture(body, probe, max_lat_x, max_lat_y)
+		var should_open := _should_open_aperture(body, probe, dim, nrm)
 		if should_open and not was_open:
 			_open_aperture_for(body)
 			if not _aperture_safe_pos.has(id):
@@ -706,13 +769,37 @@ func _probe_body(body: Node3D) -> Dictionary:
 	}
 
 
-func _should_open_aperture(body: Node3D, probe: Dictionary, max_lat_x: float, max_lat_y: float) -> bool:
+## v1.2.1: 몸집을 고려한 문턱 통과 가능 판정 — 몸 중심점이 아닌 몸 전체의 단면이 개구부와 겹치는지 본다.
+## 벽 포탈: 세로는 몸 높이(반높이), 가로는 몸 반지름. 바닥/천정 포탈: 평면 모두 몸 반지름(수평 단면).
+## 세로는 몸 높이의 APERTURE_MIN_VERTICAL_OVERLAP(25%) 이상이 개구부에 들어와야 열린다.
+## (0.5x 플레이어가 2.4m 단차 앞면 중간의 0.5x 포탈로 걸어 들어갈 때, 몸 중심이 개구부 아래에 있어도
+##  머리·상체가 개구부에 들어오면 문턱이 열리도록 하는 버그 수정)
+func _lateral_overlap(probe: Dictionary, dim: Vector2, nrm: Vector3) -> bool:
+	var half_w := dim.x * 0.5
+	var half_h := dim.y * 0.5
+	var body_half_h: float = maxf(float(probe.get("height", 1.8)) * 0.5, 0.05)
+	var radius: float = float(probe.get("radius", 0.36))
+	var footprint: float = minf(radius, body_half_h)
+	var x: float = absf(float(probe["x"]))
+	var y: float = absf(float(probe["y"]))
+	var limit_x := half_w + APERTURE_LATERAL_RADIUS_FRACTION * footprint
+	var limit_y: float
+	if absf(nrm.y) > 0.5:
+		# 바닥/천정 포탈: 개구부 평면의 두 축이 모두 수평 단면 → 몸 반지름 기준
+		limit_y = half_h + APERTURE_LATERAL_RADIUS_FRACTION * footprint
+	else:
+		# 벽 포탈: 포탈 up = 세계 UP → 몸 높이(반높이) 기준, 25% 이상 겹침 요구
+		limit_y = half_h + (1.0 - 2.0 * APERTURE_MIN_VERTICAL_OVERLAP) * body_half_h
+	return x <= limit_x and y <= limit_y
+
+
+func _should_open_aperture(body: Node3D, probe: Dictionary, dim: Vector2, nrm: Vector3) -> bool:
 	var id := body.get_instance_id()
 	if _exit_locked.has(id) or _cooldowns.has(id):
 		return false
 	if not PortalMathRef.can_entity_fit_portal(float(probe["scale"]), portal_scale):
 		return false
-	if absf(float(probe["x"])) > max_lat_x or absf(float(probe["y"])) > max_lat_y:
+	if not _lateral_overlap(probe, dim, nrm):
 		return false
 	var p: float = float(probe["p"])
 	if p > float(probe["contact"]):
@@ -756,13 +843,14 @@ func _check_and_teleport(body: Node3D) -> bool:
 	# v1.1.2: 벽 포탈은 몸 중심(local.z), 바닥 포탈은 발밑(local.z - half_h), 천장 포탈은 머리끝(-local.z - half_h) 기준.
 	# p는 포탈 평면에서 방 안쪽으로 떨어진 거리(평면에 닿으면 0, 조금 들어가면 음수).
 	var p := local.z
-	var lateral_x := absf(local.x)
-	var lateral_y := absf(local.y)
 	if nrm.y > 0.5:
 		p = local.z - half_h
 	elif nrm.y < -0.5:
 		p = -local.z - half_h
-	if lateral_x > dim.x * 0.55 or lateral_y > dim.y * 0.58:
+	# v1.2.1: 몸집을 고려한 가로/세로 겹침 판정(작은 몸이 높은 포탈로 들어올 때 막히던 문제 수정)
+	var radius: float = float(state.get("radius", maxf(body_height * 0.22, 0.1)))
+	var probe_for_lateral := {"x": local.x, "y": local.y, "height": body_height, "radius": radius}
+	if not _lateral_overlap(probe_for_lateral, dim, nrm):
 		return false
 	var thick_tol := maxf(0.45 * entity_scale, 0.32)
 	if p > thick_tol or p < -0.95:

@@ -27,12 +27,86 @@ var solid_blocks: Array[StaticBody3D] = []
 var fixed_portals: Array[Dictionary] = []
 var is_editor_mode: bool = false
 
-var _mat_portalable: StandardMaterial3D
-var _mat_portalable_floor: StandardMaterial3D
-var _mat_metal: StandardMaterial3D
-var _mat_floor: StandardMaterial3D
+## v1.2.1: 표면 재질 — 원조 Portal처럼 "포탈 가능 / 불가능"을 색·재질로 한눈에 구분한다.
+## - 포탈 가능(portalable=true): 밝은 흰/미섬 1m × 1m 정사각 타일 그리드 (세계 좌표 기준 주기 1m, 블록 크기·위치와 무관하게 이음세가 마주친다)
+## - 포탈 불가(glass 제외): 검은 카본파이버 45° 교차 직조 무늬
+## - 유리: 투명 그대로
+const TILE_PERIOD_M := 1.0
+const CARBON_WEAVE_PERIOD_M := 0.25
+
+const PORTALABLE_TILE_SHADER := """shader_type spatial;
+
+uniform vec3 tile_color : source_color = vec3(0.93, 0.94, 0.96);
+uniform vec3 mortar_color : source_color = vec3(0.55, 0.59, 0.66);
+uniform float tile_period = 1.0;
+uniform float seam_half_width = 0.016;
+
+float tile_hash(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+void fragment() {
+	vec3 wpos = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec2 uv;
+	if (abs(wn.y) > 0.5) {
+		uv = wpos.xz;
+	} else if (abs(wn.x) > 0.5) {
+		uv = wpos.zy;
+	} else {
+		uv = wpos.xy;
+	}
+	vec2 g = uv / tile_period;
+	vec2 cell = fract(g);
+	vec2 id = floor(g);
+	float edge = min(min(cell.x, 1.0 - cell.x), min(cell.y, 1.0 - cell.y));
+	float tile_mask = smoothstep(seam_half_width, seam_half_width + 0.012, edge);
+	float shade = 0.975 + 0.045 * tile_hash(id);
+	vec3 col = mix(mortar_color, tile_color * shade, tile_mask);
+	col *= mix(0.90, 1.0, smoothstep(seam_half_width, seam_half_width + 0.07, edge));
+	ALBEDO = col;
+	ROUGHNESS = 0.56;
+	METALLIC = 0.04;
+	SPECULAR = 0.35;
+}
+"""
+
+const BLOCKED_CARBON_SHADER := """shader_type spatial;
+
+uniform vec3 carbon_dark = vec3(0.010, 0.011, 0.014);
+uniform vec3 carbon_light = vec3(0.042, 0.045, 0.052);
+uniform float weave_period = 0.25;
+
+void fragment() {
+	vec3 wpos = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec2 uv;
+	if (abs(wn.y) > 0.5) {
+		uv = wpos.xz;
+	} else if (abs(wn.x) > 0.5) {
+		uv = wpos.zy;
+	} else {
+		uv = wpos.xy;
+	}
+	vec2 q = uv / weave_period;
+	float a = sin((q.x + q.y) * 6.2831853);
+	float b = sin((q.x - q.y) * 6.2831853);
+	float weave = 0.5 + 0.5 * a * b;
+	float strand = smoothstep(0.55, 1.0, weave);
+	vec3 col = mix(carbon_dark, carbon_light, clamp(weave * 0.6 + strand * 0.4, 0.0, 1.0));
+	vec2 g = fract(uv);
+	float edge = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
+	col *= mix(0.35, 1.0, smoothstep(0.008, 0.03, edge));
+	ALBEDO = col;
+	ROUGHNESS = 0.40;
+	METALLIC = 0.38;
+	SPECULAR = 0.5;
+}
+"""
+
+var _mat_portalable_tile: ShaderMaterial
+var _mat_blocked_carbon: ShaderMaterial
 var _mat_glass: StandardMaterial3D
-var _mat_platform: StandardMaterial3D
 
 
 func _init() -> void:
@@ -40,48 +114,33 @@ func _init() -> void:
 	_init_materials()
 
 
+## v1.2.1: 셰이더와 같은 세계 좌표 → 타일 좌표(단위 m) 투영. 인접 블록 이음세 정렬 테스트용.
+static func world_tile_coord(world_point: Vector3, world_normal: Vector3, period: float = TILE_PERIOD_M) -> Vector2:
+	var wn := world_normal.normalized()
+	if absf(wn.y) > 0.5:
+		return Vector2(world_point.x, world_point.z) / period
+	elif absf(wn.x) > 0.5:
+		return Vector2(world_point.z, world_point.y) / period
+	return Vector2(world_point.x, world_point.y) / period
+
+
 func _init_materials() -> void:
-	_mat_portalable = StandardMaterial3D.new()
-	_mat_portalable.albedo_color = Color(0.86, 0.90, 0.96)
-	_mat_portalable.roughness = 0.72
-	_mat_portalable.metallic = 0.05
-	_mat_portalable.emission_enabled = true
-	_mat_portalable.emission = Color(0.18, 0.30, 0.42)
-	_mat_portalable.emission_energy_multiplier = 0.12
+	_mat_portalable_tile = ShaderMaterial.new()
+	var tile_shader := Shader.new()
+	tile_shader.code = PORTALABLE_TILE_SHADER
+	_mat_portalable_tile.shader = tile_shader
+	_mat_portalable_tile.set_shader_parameter("tile_period", TILE_PERIOD_M)
+	_mat_portalable_tile.set_shader_parameter("tile_color", Color(0.93, 0.94, 0.96))
+	_mat_portalable_tile.set_shader_parameter("mortar_color", Color(0.55, 0.59, 0.66))
+	_mat_portalable_tile.set_shader_parameter("seam_half_width", 0.016)
 
-	# v1.1.2: 포탈 가능 바닥은 밝은 청회색(포탈 설치 가능 표면임을 알린다)
-	_mat_portalable_floor = StandardMaterial3D.new()
-	_mat_portalable_floor.albedo_color = Color(0.56, 0.63, 0.74)
-	_mat_portalable_floor.roughness = 0.60
-	_mat_portalable_floor.metallic = 0.08
-	_mat_portalable_floor.emission_enabled = true
-	_mat_portalable_floor.emission = Color(0.18, 0.30, 0.42)
-	_mat_portalable_floor.emission_energy_multiplier = 0.14
-
-	_mat_metal = StandardMaterial3D.new()
-	_mat_metal.albedo_color = Color(0.20, 0.24, 0.31)
-	_mat_metal.metallic = 0.45
-	_mat_metal.roughness = 0.48
-	if ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg"):
-		var tex: Texture2D = load("res://assets/textures/metalplates006_albedo.jpg")
-		if tex != null:
-			_mat_metal.albedo_texture = tex
-			_mat_metal.uv1_triplanar = true
-			_mat_metal.uv1_scale = Vector3(0.35, 0.35, 0.35)
-	if ResourceLoader.exists("res://assets/textures/metalplates006_roughness.jpg"):
-		var rtex: Texture2D = load("res://assets/textures/metalplates006_roughness.jpg")
-		if rtex != null:
-			_mat_metal.roughness_texture = rtex
-
-	_mat_floor = StandardMaterial3D.new()
-	_mat_floor.albedo_color = Color(0.13, 0.16, 0.22)
-	_mat_floor.metallic = 0.28
-	_mat_floor.roughness = 0.55
-
-	_mat_platform = StandardMaterial3D.new()
-	_mat_platform.albedo_color = Color(0.24, 0.30, 0.39)
-	_mat_platform.metallic = 0.35
-	_mat_platform.roughness = 0.42
+	_mat_blocked_carbon = ShaderMaterial.new()
+	var carbon_shader := Shader.new()
+	carbon_shader.code = BLOCKED_CARBON_SHADER
+	_mat_blocked_carbon.shader = carbon_shader
+	_mat_blocked_carbon.set_shader_parameter("weave_period", CARBON_WEAVE_PERIOD_M)
+	_mat_blocked_carbon.set_shader_parameter("carbon_dark", Color(0.010, 0.011, 0.014))
+	_mat_blocked_carbon.set_shader_parameter("carbon_light", Color(0.042, 0.045, 0.052))
 
 	_mat_glass = StandardMaterial3D.new()
 	_mat_glass.albedo_color = Color(0.35, 0.75, 0.95, 0.24)
@@ -256,18 +315,13 @@ func _create_block(idx: int, b: Dictionary) -> StaticBody3D:
 	var box_mesh := BoxMesh.new()
 	box_mesh.size = sz
 	mesh.mesh = box_mesh
+	# v1.2.1: 포탈 가능 = 밝은 1m 타일 그리드 / 불가능 = 검은 카본 직조 / 유리 = 투명
 	if kind == "glass":
 		mesh.material_override = _mat_glass
-	elif is_portalable and kind == "floor":
-		mesh.material_override = _mat_portalable_floor
 	elif is_portalable:
-		mesh.material_override = _mat_portalable
-	elif kind == "platform":
-		mesh.material_override = _mat_platform
-	elif kind == "floor":
-		mesh.material_override = _mat_floor
+		mesh.material_override = _mat_portalable_tile
 	else:
-		mesh.material_override = _mat_metal
+		mesh.material_override = _mat_blocked_carbon
 	sb.add_child(mesh)
 	return sb
 

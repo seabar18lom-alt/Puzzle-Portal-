@@ -163,12 +163,9 @@ static func _stage_01() -> Dictionary:
 
 static func _stage_02() -> Dictionary:
 	var blocks := _room_shell(12.0, 6.5, 18.0)
+	# v1.2.1: 전용 포탈 패널 제거 — 방 벽·바닥에 바로 설치한다.
 	# 중앙 투명 유리 격벽 (하단 통과 불가, 너머가 보임) — 유리에는 포탈 설치 불가
 	blocks.append({"pos": Vector3(0.0, 3.25, 0.0), "size": Vector3(12.0, 6.5, 0.35), "portalable": false, "kind": "glass"})
-	# 근거리 포탈 패널 (좌벽)
-	blocks.append({"pos": Vector3(-5.85, 2.4, 4.0), "size": Vector3(0.3, 4.4, 4.6), "portalable": true, "kind": "wall"})
-	# 원거리 포탈 패널 (유리 너머 정면 벽)
-	blocks.append({"pos": Vector3(0.0, 2.4, -8.85), "size": Vector3(5.0, 4.4, 0.3), "portalable": true, "kind": "wall"})
 	return {
 		"id": 2,
 		"act": 1,
@@ -221,11 +218,9 @@ static func _stage_03() -> Dictionary:
 
 static func _stage_04() -> Dictionary:
 	var blocks := _room_shell(14.0, 6.5, 18.0)
+	# v1.2.1: 전용 포탈 패널 제거 — 좌/우 방 벽에 바로 설치한다.
 	# 낮은 틈 격벽: 바닥에서 y=1.18m 까지만 비어 있음 (1.0x=1.8m 통과 불가, 0.5x=0.9m 통과 가능)
 	blocks.append({"pos": Vector3(0.0, 3.84, -2.0), "size": Vector3(14.0, 5.32, 0.6), "portalable": true, "kind": "wall"})
-	# 좌/우 포탈 패널 (크기 변환용)
-	blocks.append({"pos": Vector3(-6.85, 2.6, 3.2), "size": Vector3(0.3, 5.0, 5.4), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(6.85, 2.6, 3.2), "size": Vector3(0.3, 5.0, 5.4), "portalable": true, "kind": "wall"})
 	return {
 		"id": 4,
 		"act": 1,
@@ -249,11 +244,9 @@ static func _stage_04() -> Dictionary:
 
 static func _stage_05() -> Dictionary:
 	var blocks := _room_shell(14.0, 8.5, 18.0)
+	# v1.2.1: 전용 포탈 패널 제거 — 좌/우 방 벽(8.5m 높이)에 2.0x 포탈까지 바로 설치한다.
 	# 높은 출구 단차 (y = 2.45m -> 1.0x 점프 1.44m로 도달 불가, 2.0x 점프 2.9m로 도달 가능)
 	blocks.append({"pos": Vector3(0.0, 1.225, -5.8), "size": Vector3(13.8, 2.45, 6.2), "portalable": true, "kind": "platform"})
-	# 좌/우 포탈 패널 (최대 2.0x 포탈 수용: 2.9m x 4.5m -> 패널 6.2m x 6.5m)
-	blocks.append({"pos": Vector3(-6.85, 3.3, 3.2), "size": Vector3(0.3, 6.4, 6.2), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(6.85, 3.3, 3.2), "size": Vector3(0.3, 6.4, 6.2), "portalable": true, "kind": "wall"})
 	return {
 		"id": 5,
 		"act": 2,
@@ -275,13 +268,11 @@ static func _stage_05() -> Dictionary:
 
 static func _stage_06() -> Dictionary:
 	var blocks := _room_shell(15.0, 8.5, 20.0)
+	# v1.2.1: 전용 포탈 패널 제거 — 양쪽 방 벽(8.5m 높이)에 2.0x 포탈까지 바로 설치한다.
 	# 출구 격벽 + 게이트
 	blocks.append({"pos": Vector3(-4.6, 4.25, -5.0), "size": Vector3(5.8, 8.5, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(4.6, 4.25, -5.0), "size": Vector3(5.8, 8.5, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(0.0, 6.45, -5.0), "size": Vector3(3.4, 4.1, 0.5), "portalable": true, "kind": "wall"})
-	# 양쪽 대형 포탈 패널 (2.0x 가능)
-	blocks.append({"pos": Vector3(-7.35, 3.4, 2.8), "size": Vector3(0.3, 6.6, 6.4), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(7.35, 3.4, 2.8), "size": Vector3(0.3, 6.6, 6.4), "portalable": true, "kind": "wall"})
 	return {
 		"id": 6,
 		"act": 2,
@@ -316,14 +307,12 @@ static func _stage_07() -> Dictionary:
 	# 피트 측벽 (출발·도착 아래 수직 벽)
 	blocks.append({"pos": Vector3(0.0, -3.0, 5.0), "size": Vector3(14.0, 6.0, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(0.0, -3.0, -5.0), "size": Vector3(14.0, 6.0, 0.5), "portalable": true, "kind": "wall"})
-	# 피트에서 복귀용 계단/포탈 벽 (낙하 실패해도 다시 올라올 수 있는 우측 포탈 패널)
-	blocks.append({"pos": Vector3(6.85, -3.0, 0.0), "size": Vector3(0.3, 5.5, 5.5), "portalable": true, "kind": "wall"})
+	# v1.2.1: 피트 복귀용 전용 포탈 패널 제거 → 피트 좌/우를 방 벽으로 막아 포탈 짝을 방 벽만으로 성립시킨다.
+	blocks.append({"pos": Vector3(-7.25, -3.0, 0.0), "size": Vector3(0.5, 6.0, 10.0), "portalable": true, "kind": "wall"})
+	blocks.append({"pos": Vector3(7.25, -3.0, 0.0), "size": Vector3(0.5, 6.0, 10.0), "portalable": true, "kind": "wall"})
 	# 도착 데크 (z: -13 ~ -5, y=0)
 	blocks.append({"pos": Vector3(0.0, -0.5, -9.0), "size": Vector3(14.0, 1.0, 8.0), "portalable": true, "kind": "floor"})
-	# 출발 데크 뒤쪽 높은 발사 벽 (포탈 가능 벽 — 바닥에서 떨어지면 여기서 앞으로 발사!)
-	blocks.append({"pos": Vector3(0.0, 4.2, 12.6), "size": Vector3(6.4, 6.2, 0.3), "portalable": true, "kind": "wall"})
-	# 도착 데크 옆 정면 벽에도 포탈 패널(보조)
-	blocks.append({"pos": Vector3(-6.85, 3.2, 8.0), "size": Vector3(0.3, 5.6, 5.4), "portalable": true, "kind": "wall"})
+	# v1.2.1: 출발 데크 뒤쪽의 전용 발사 포탈 패널 제거 — 뒤쪽 방 벽(z=+13)에 바로 설치해 앞으로 발사한다.
 	return {
 		"id": 7,
 		"act": 2,
@@ -345,11 +334,9 @@ static func _stage_07() -> Dictionary:
 
 static func _stage_08() -> Dictionary:
 	var blocks := _room_shell(14.0, 11.0, 20.0)
+	# v1.2.1: 전용 포탈 패널 제거 — 좌/우 방 벽(11m 높이)·천장·바닥에 바로 설치한다.
 	# 중앙 고지대 플랫폼 (y = 5.2m) — 천장/바닥 연속 가속 또는 바닥 발사로 도달
 	blocks.append({"pos": Vector3(0.0, 2.6, -6.5), "size": Vector3(13.8, 5.2, 6.8), "portalable": true, "kind": "platform"})
-	# 좌/우벽 포탈 패널 (천장↔바닥 및 벽↔바닥 조합 가능)
-	blocks.append({"pos": Vector3(-6.85, 6.6, 2.0), "size": Vector3(0.3, 6.0, 6.0), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(6.85, 3.2, 2.0), "size": Vector3(0.3, 6.0, 6.0), "portalable": true, "kind": "wall"})
 	return {
 		"id": 8,
 		"act": 2,
@@ -373,28 +360,22 @@ static func _stage_08() -> Dictionary:
 
 static func _stage_09() -> Dictionary:
 	var blocks := _room_shell(16.0, 8.5, 24.0)
+	# v1.2.1: 사용자 지시로 구역 2의 높은 출구 단차(platform) 제거 + 출구를 바닥 레벨로 내림.
+	#            전용 포탈 패널 4개도 제거 — 구역 1·2 모두 방 벽·바닥에 바로 설치한다.
 	# 구역 1→2 낮은 틈 격벽 (y=1.18m 이하만 개방 -> 0.5x 필요)
 	blocks.append({"pos": Vector3(0.0, 4.84, 2.5), "size": Vector3(16.0, 7.32, 0.6), "portalable": true, "kind": "wall"})
-	# 구역 1 포탈 패널 (축소용)
-	blocks.append({"pos": Vector3(-7.85, 2.8, 7.2), "size": Vector3(0.3, 5.4, 5.8), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(7.85, 2.8, 7.2), "size": Vector3(0.3, 5.4, 5.8), "portalable": true, "kind": "wall"})
-	# 구역 2 포탈 패널 (0.5x → 1.0x → 2.0x 재확대용)
-	blocks.append({"pos": Vector3(-7.85, 3.4, -3.5), "size": Vector3(0.3, 6.4, 6.4), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(7.85, 3.4, -3.5), "size": Vector3(0.3, 6.4, 6.4), "portalable": true, "kind": "wall"})
-	# 구역 2 높은 출구 단차 (y = 2.4m -> 2.0x 필요)
-	blocks.append({"pos": Vector3(0.0, 1.2, -9.2), "size": Vector3(15.8, 2.4, 5.4), "portalable": true, "kind": "platform"})
 	return {
 		"id": 9,
 		"act": 3,
 		"code": "3-1",
 		"title": "이중 배율",
 		"theme": "축소(0.5x) 후 단계적 재확대(2.0x)",
-		"hint": "앞 구역에서 0.5x로 축소해 낮은 틈을 통과한 뒤, 안쪽 구역에서 0.5x→1.0x→2.0x로 다시 커져 높은 출구에 도달하세요.",
+		"hint": "앞 구역에서 0.5x로 축소해 낮은 틈을 통과한 뒤, 안쪽 구역에서 포탈로 1.5x 이상 다시 커져 출구에 도달하세요.",
 		"room_bounds": Vector3(16.0, 8.5, 24.0),
 		"spawn": Vector3(0.0, 0.05, 9.5),
 		"spawn_yaw": 0.0,
 		"start_scale": 1.0,
-		"exit": {"pos": Vector3(0.0, 2.45, -9.8), "min_scale": 1.4, "max_scale": 99.0},
+		"exit": {"pos": Vector3(0.0, 0.05, -9.8), "min_scale": 1.5, "max_scale": 99.0},
 		"blocks": blocks,
 		"cubes": [],
 		"plates": [],
@@ -404,14 +385,10 @@ static func _stage_09() -> Dictionary:
 
 static func _stage_10() -> Dictionary:
 	var blocks := _room_shell(16.0, 8.5, 22.0)
+	# v1.2.1: 전용 포탈 패널 3개 제거 — 보관실 안은 왼쪽 방 벽(유리 너머 조준), 메인 홀은 오른쪽·뒤쪽 방 벽에 바로 설치한다.
 	# 좌측 큐브 보관실 격벽 (하단 0.65m 높이 틈 — 1.0x 큐브(0.85m) 통과 불가, 0.5x 큐브(0.425m) 통과 가능!)
 	blocks.append({"pos": Vector3(-2.5, 4.58, 3.0), "size": Vector3(0.5, 7.84, 8.0), "portalable": false, "kind": "glass"})
 	blocks.append({"pos": Vector3(-5.25, 4.25, -1.0), "size": Vector3(5.5, 8.5, 0.5), "portalable": true, "kind": "wall"})
-	# 보관실 내부 포탈 패널
-	blocks.append({"pos": Vector3(-7.85, 3.2, 3.0), "size": Vector3(0.3, 6.0, 5.8), "portalable": true, "kind": "wall"})
-	# 메인 홀 포탈 패널 2개 (축소/확대용)
-	blocks.append({"pos": Vector3(7.85, 3.4, 3.5), "size": Vector3(0.3, 6.4, 6.4), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(2.8, 3.4, 10.8), "size": Vector3(6.4, 6.4, 0.3), "portalable": true, "kind": "wall"})
 	# 출구 격벽 + 보안 게이트
 	blocks.append({"pos": Vector3(-4.8, 4.25, -6.0), "size": Vector3(6.4, 8.5, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(4.8, 4.25, -6.0), "size": Vector3(6.4, 8.5, 0.5), "portalable": true, "kind": "wall"})
@@ -449,14 +426,12 @@ static func _stage_11() -> Dictionary:
 	blocks.append({"pos": Vector3(0.0, -6.5, -0.5), "size": Vector3(16.0, 1.0, 9.0), "portalable": true, "kind": "floor"})
 	blocks.append({"pos": Vector3(0.0, -3.0, 4.0), "size": Vector3(16.0, 6.0, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(0.0, -3.0, -5.0), "size": Vector3(16.0, 6.0, 0.5), "portalable": true, "kind": "wall"})
-	# 피트 탈출용 측벽 패널
-	blocks.append({"pos": Vector3(7.85, -3.0, -0.5), "size": Vector3(0.3, 5.5, 5.5), "portalable": true, "kind": "wall"})
+	# v1.2.1: 피트 탈출용 전용 패널 제거 → 피트 좌/우를 방 벽으로 막아 방 벽만으로 탈출 포탈을 설치한다.
+	blocks.append({"pos": Vector3(-8.25, -3.0, -0.5), "size": Vector3(0.5, 6.0, 9.0), "portalable": true, "kind": "wall"})
+	blocks.append({"pos": Vector3(8.25, -3.0, -0.5), "size": Vector3(0.5, 6.0, 9.0), "portalable": true, "kind": "wall"})
 	# 도착 데크 (z: -14 ~ -5, y=0)
 	blocks.append({"pos": Vector3(0.0, -0.5, -9.5), "size": Vector3(16.0, 1.0, 9.0), "portalable": true, "kind": "floor"})
-	# 출발 구역 좌/우 대형 포탈 패널 (발사 벽)
-	blocks.append({"pos": Vector3(-7.85, 3.6, 8.8), "size": Vector3(0.3, 6.6, 6.6), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(7.85, 3.6, 8.8), "size": Vector3(0.3, 6.6, 6.6), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(0.0, 4.5, 13.6), "size": Vector3(6.6, 6.6, 0.3), "portalable": true, "kind": "wall"})
+	# v1.2.1: 출발 구역 전용 포탈 패널 3개(좌/우·뒤 발사 벽) 제거 — 좌/우 방 벽과 뒤쪽 방 벽에 바로 설치한다.
 	# 도착 구역 출구 격벽 + 게이트 (출발 구역 45kg 발판으로 개방)
 	blocks.append({"pos": Vector3(-4.8, 5.25, -10.0), "size": Vector3(6.4, 10.5, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(4.8, 5.25, -10.0), "size": Vector3(6.4, 10.5, 0.5), "portalable": true, "kind": "wall"})
@@ -488,16 +463,13 @@ static func _stage_11() -> Dictionary:
 
 static func _stage_12() -> Dictionary:
 	var blocks := _room_shell(18.0, 11.0, 26.0)
+	# v1.2.1: 전용 포탈 패널 3개 제거 — 좌/우 방 벽(11m 높이)과 뒤쪽 방 벽에 바로 설치한다.
 	# 중앙 통제 코어 승강 단상 (y = 2.4m) — 양쪽 발판으로 보안 게이트를 열고 2.0x로 도약 또는 포탈 진입
 	blocks.append({"pos": Vector3(0.0, 1.2, -9.0), "size": Vector3(17.8, 2.4, 7.8), "portalable": true, "kind": "platform"})
 	# 코어 앞 보안 격벽 + 이중 발판 게이트
 	blocks.append({"pos": Vector3(-5.6, 6.7, -5.2), "size": Vector3(6.8, 8.6, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(5.6, 6.7, -5.2), "size": Vector3(6.8, 8.6, 0.5), "portalable": true, "kind": "wall"})
 	blocks.append({"pos": Vector3(0.0, 9.0, -5.2), "size": Vector3(4.4, 4.0, 0.5), "portalable": true, "kind": "wall"})
-	# 양측 대형 포탈 패널 + 정면 고지대 패널
-	blocks.append({"pos": Vector3(-8.85, 3.8, 4.2), "size": Vector3(0.3, 7.0, 7.0), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(8.85, 3.8, 4.2), "size": Vector3(0.3, 7.0, 7.0), "portalable": true, "kind": "wall"})
-	blocks.append({"pos": Vector3(0.0, 4.0, 12.6), "size": Vector3(7.0, 7.0, 0.3), "portalable": true, "kind": "wall"})
 	return {
 		"id": 12,
 		"act": 3,

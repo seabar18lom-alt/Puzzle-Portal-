@@ -214,10 +214,18 @@ static func compute_portal_camera_transform(
 	return Transform3D(out_basis, out_origin)
 
 
+## v1.2.1: 포탈 평면 클리핑 여유 — 가상 카메라 near 평면을 출구 포탈 평면보다 이만큼 더 앞에 둔다.
+## (포탈 표면이 벽면에서 0.025m 떠 있으므로 그보다 큰 값이어야 호스트 벽이 잘린다)
+const PORTAL_NEAR_PLANE_MARGIN := 0.05
+const PORTAL_MIN_CLEARANCE := 0.02
+
 ## 배율 시야 보정(큰 문→작은 문 포함):
-## - 가상 카메라 오프셋 비율 스케일 유지
-## - 출구 배율 기준 near clip 및 최소 이격 거리 보정으로 벽 뚫림 방지
-## - 작은 출구(0.1x~0.5x) 최소 뷰포트 해상도 보장
+## - 가상 카메라 오프셋 비율 스케일 유지 (회전 = exit_basis * FLIP_Y * entry_basis^T)
+## - v1.2.1: 가상 카메라는 출구 포탈 '뒤'에 서서 출구 포탈을 통해 방을 본다.
+##   호스트 벽은 포탈 평면 뒤에 통짜로 있으므로, near 평면을 출구 포탈 사각형의
+##   가장 먼 모서리보다 더 앞(=카메라에서 더 멀리)에 두어 포탈 평면 뒤의 벽·블록을 전부 잘라낸다.
+##   → 벽 뒤에 있는 카메라가 벽 뒷면(다른 색)을 보던 문제 해결.
+## - v1.2.1: SubViewport 해상도는 화면 종횡비를 유지한 채 최소 해상도(작은 출구 256px)만 보장
 static func compute_portal_camera_params(
 	viewer_cam_xf: Transform3D,
 	this_portal_xf: Transform3D,
@@ -231,31 +239,48 @@ static func compute_portal_camera_params(
 	var a_inv := this_portal_xf.basis.transposed()
 	var local_origin := a_inv * (viewer_cam_xf.origin - this_portal_xf.origin)
 	var scaled_local := local_origin * ratio
-	# 출구 평면(z=0)과의 최소 이격 거리 보정 (벽 뚫림 방지)
-	var min_clearance := maxf(0.06 * clampf(linked_scale, 0.1, 2.0), 0.015)
-	if scaled_local.z < min_clearance and scaled_local.z >= 0.0:
-		scaled_local.z = min_clearance
+	# 출구 평면(z=0)과의 최소 이격 거리 보정 (카메라가 출구 평면을 벗어나지 않도록)
+	var min_clearance := maxf(0.06 * clampf(linked_scale, 0.1, 2.0), PORTAL_MIN_CLEARANCE)
+	scaled_local.z = maxf(scaled_local.z, min_clearance)
 	var local_basis := a_inv * viewer_cam_xf.basis
 	var out_origin := linked_portal_xf.origin + linked_portal_xf.basis * (FLIP_Y * scaled_local)
 	var out_basis := (linked_portal_xf.basis * (FLIP_Y * local_basis)).orthonormalized()
+	var out_xf := Transform3D(out_basis, out_origin)
 
-	# 출구 배율 기준 near clip 계산: 카메라와 출구 평면 거리보다 작게 유지하여 벽 클리핑 방지
-	var dist_to_exit_plane := absf(scaled_local.z)
-	var near_clip := clampf(minf(0.06 * linked_scale, maxf(dist_to_exit_plane * 0.5, 0.01)), 0.01, 0.12)
+	# v1.2.1: near 평면 = 가상 카메라가 출구 포탈 사각형의 모든 모서리를 지나는 거리 중 최댓값 + 여유.
+	# 카메라 앞쪽(포탈 평면 뒤)의 호스트 벽·플랫폼은 모두 이 near 평면보다 가까워 잘리고,
+	# 포탈 평면 너머의 방 안쪽 지오메트리만 그려진다.
+	var exit_dim := portal_dimensions(linked_scale)
+	var fwd := -out_xf.basis.z.normalized()
+	var t_max := 0.0
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			var corner_world: Vector3 = linked_portal_xf * Vector3(sx * exit_dim.x * 0.5, sy * exit_dim.y * 0.5, 0.0)
+			t_max = maxf(t_max, (corner_world - out_origin).dot(fwd))
+	var near_clip := clampf(t_max + PORTAL_NEAR_PLANE_MARGIN, PORTAL_MIN_CLEARANCE, 30.0)
 
-	# 해상도 스케일 적용 + 작은 출구(0.1x~0.5x) 최소 해상도 256x256 이상 보장
-	var scale_clamped := clampf(res_scale, 0.25, 1.0)
-	var rw := int(roundf(float(base_viewport_size.x) * scale_clamped))
-	var rh := int(roundf(float(base_viewport_size.y) * scale_clamped))
-	var min_dim := 256 if linked_scale <= 0.55 else 192
-	var vp_size := Vector2i(clampi(rw, min_dim, 1024), clampi(rh, min_dim, 1024))
+	# 해상도: 화면 종횡비를 유지한 채 작은 출구(<=0.55x) 최소 256px, 최대 1024px 보장
+	var base_w := maxf(float(base_viewport_size.x), 1.0)
+	var base_h := maxf(float(base_viewport_size.y), 1.0)
+	var short_base := minf(base_w, base_h)
+	var long_base := maxf(base_w, base_h)
+	var min_dim := 256.0 if linked_scale <= 0.55 else 192.0
+	var scale_used := clampf(res_scale, 0.25, 1.0)
+	scale_used = maxf(scale_used, min_dim / short_base)
+	scale_used = minf(scale_used, 1024.0 / long_base)
+	var vp_size := Vector2i(maxi(16, int(roundf(base_w * scale_used))), maxi(16, int(roundf(base_h * scale_used))))
 
 	return {
-		"transform": Transform3D(out_basis, out_origin),
+		"transform": out_xf,
 		"near_clip": near_clip,
 		"min_clearance": min_clearance,
 		"viewport_size": vp_size,
 		"ratio": ratio,
+		"aspect": base_w / base_h,
+		"viewport_aspect": float(vp_size.x) / float(vp_size.y),
+		"camera_to_exit_plane": maxf(scaled_local.z, 0.0),
+		"portal_corner_near": t_max,
+		"exit_normal": linked_portal_xf.basis.z.normalized(),
 		"recursion_depth": MAX_RECURSION_DEPTH,
 	}
 
