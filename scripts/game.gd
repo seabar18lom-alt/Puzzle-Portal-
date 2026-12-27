@@ -1,8 +1,9 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.2.1 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.2.2 — 1인칭 3D 메인 게임 + 창작모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
 ## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
 ## - [v1.2.1] 몸집 고려 문턱 판정(낮은 블록 앞면 포탈 진입 수정) · 3-1 단차 제거/출구 바닥화 · 전용 포탈 패널 제거 · 1m 타일/카본 재질 · 포탈 시야 개선
+## - [v1.2.2] 월드 상시 라벨 제거(기물·포탈 → Tab 조준 정보 전용) · 정보 숫자 정합 테스트 · HDRI 배경 노출(삼각대)·포탈 너머 배경 수정
 ## - [v1.1.2] 포탈 색 통일 · 기본 벽/바닥/천장/플랫폼 포탈 가능 · 큐브 밑 바닥 스냅 설치 · 바닥 포탈 진입 · 바라보는 포탈만 Q 회수
 ## - [A] CrashReporter 브레드크럼 · 자동 크래시 복구 팝업 · Android 안전 모드
 ## - [B] F1 개발자 패널 (입력 잠금 · 동적 PALETTE 스폰 · 상호작용 테스트) · F3 디버그 오버레이 · F5 핫리로드
@@ -122,38 +123,52 @@ func _crumb(event_name: String, details: Dictionary = {}) -> void:
 		cr.record_breadcrumb(event_name, details)
 
 
+const ENV_BG_COLOR := Color(0.03, 0.05, 0.09)
+const ENV_HDRI_PATH := "res://assets/env/studio_small_08_1k.hdr"
+
+
 func _build_environment() -> void:
 	world_env = WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
+	# v1.2.2: HDRI는 그래픽(PC)에서만 빛·반사용으로 쓰고, 배경은 항상 단색(ENV_BG_COLOR).
+	world_env.environment = _make_environment(SettingsScript.is_mobile_platform(), DisplayServer.get_name() != "headless")
+	add_child(world_env)
+
+
+## v1.2.2: HDRI(스튜디오 실내 HDR 사진)는 환경광·반사에만 사용하고 배경으로는 절대 보이지 않는다.
+## 이전에는 background_mode = BG_SKY로 둬서 방 틈·포탈 너머로 HDRI의 스튜디오 카메라 삼각대가 보였다.
+func _make_environment(is_mobile: bool, allow_hdri := true) -> Environment:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.03, 0.05, 0.09)
+	env.background_color = ENV_BG_COLOR
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.55, 0.65, 0.80)
 	env.ambient_light_energy = 0.55
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.0
-	var is_mobile := SettingsScript.is_mobile_platform()
 	env.glow_enabled = not is_mobile
 	env.glow_intensity = 0.45
 	env.glow_bloom = 0.15
 	env.fog_enabled = false
 	env.fog_light_color = Color(0.08, 0.12, 0.20)
 	env.fog_density = 0.015
-	if not is_mobile and DisplayServer.get_name() != "headless" and ResourceLoader.exists("res://assets/env/studio_small_08_1k.hdr"):
-		var hdr: Texture2D = load("res://assets/env/studio_small_08_1k.hdr")
+	if not is_mobile and allow_hdri and ResourceLoader.exists(ENV_HDRI_PATH):
+		var hdr: Texture2D = load(ENV_HDRI_PATH)
 		if hdr != null:
 			var sky_mat := PanoramaSkyMaterial.new()
 			sky_mat.panorama = hdr
 			var sky := Sky.new()
 			sky.sky_material = sky_mat
+			sky.radiance_size = Sky.RADIANCE_SIZE_256
 			env.sky = sky
-			env.background_mode = Environment.BG_SKY
 			env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 			env.ambient_light_sky_contribution = 0.6
-	world_env.environment = env
-	add_child(world_env)
+			env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+			# 배경은 단색 고정 — 하늘(SKY)로 두면 HDRI의 스튜디오 장비가 화면·포탈에 비친다.
+			env.background_mode = Environment.BG_COLOR
+			env.background_color = ENV_BG_COLOR
+	return env
 
 
 func _build_world_nodes() -> void:
@@ -615,7 +630,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.2.1",
+		"app_version": "1.2.2",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
@@ -1028,21 +1043,67 @@ func _on_item_recovered(item_meta: Dictionary) -> void:
 func set_inspect_active(active_now: bool) -> void:
 	inspect_active = active_now
 	if not active_now:
-		hud.show_inspect_info(false, {}, player.get_current_height())
+		hud.show_inspect_info(false, {}, player.get_current_height(), player.entity_scale)
 		return
 	var info := _get_aimed_inspect_info()
-	hud.show_inspect_info(true, info, player.get_current_height())
+	hud.show_inspect_info(true, info, player.get_current_height(), player.entity_scale)
 
 
+## v1.2.2: Tab(꾹 누르기) 조준 정보 — 기물(레이어 4)뿐 아니라 포탈·압력 발판·출구까지 조준 대상으로 판정한다.
 func _get_aimed_inspect_info() -> Dictionary:
-	var target: Node3D = player.held_cube
-	if target == null:
-		var hit := player.cast_aim_ray(18.0, 4)
-		if not hit.is_empty() and hit.get("collider", null) is Node3D:
-			target = hit["collider"] as Node3D
-	if target != null and target.has_method("get_inspect_info"):
-		return target.get_inspect_info()
-	return {}
+	if player == null:
+		return {}
+	var held: Node3D = player.held_cube
+	if held != null and is_instance_valid(held) and held.has_method("get_inspect_info"):
+		return held.get_inspect_info()
+	if player.camera == null:
+		return {}
+	var from: Vector3 = player.camera.global_position
+	var dir: Vector3 = -player.camera.global_transform.basis.z
+	var max_dist := 18.0
+	# 1) 기물(레이어 4): 레이캐스트로 바로 맞춘다.
+	var cube_hit: Dictionary = player.cast_aim_ray(max_dist, 4)
+	var cube_dist: float = float(cube_hit.get("distance", INF)) if not cube_hit.is_empty() else INF
+	# 2) 표면(레이어 1): 유리(투명 장벽)는 통과해 그 뒤 표면·부착물을 본다.
+	var surface_hit: Dictionary = player._cast_surface_ray(from, dir, max_dist, player._aim_exclude_rids())
+	var surface_dist: float = float(surface_hit.get("distance", INF)) if not surface_hit.is_empty() else INF
+	if cube_dist <= surface_dist and cube_hit.get("collider", null) is Node3D:
+		var cube_col := cube_hit["collider"] as Node3D
+		if cube_col.has_method("get_inspect_info"):
+			return cube_col.get_inspect_info()
+	var best_info: Dictionary = {}
+	var best_dist := max_dist
+	# 3) 압력 발판: 발판 바닥 StaticBody3D(PlateBase)의 부모가 PressurePlate.
+	if not surface_hit.is_empty():
+		var col_obj: Variant = surface_hit.get("collider", null)
+		if col_obj is Node:
+			var parent_node: Node = (col_obj as Node).get_parent()
+			if parent_node != null and parent_node.has_method("get_inspect_info"):
+				var pinfo: Dictionary = parent_node.get_inspect_info()
+				if str(pinfo.get("info_type", "")) == "plate":
+					best_info = pinfo
+					best_dist = surface_dist
+	# 4) 포탈: 물리 바디가 없어 포탈 개구부 평면과 시선 레이의 교차로 판정한다.
+	if portal_mgr != null:
+		for p in [portal_mgr.blue_portal, portal_mgr.orange_portal]:
+			if p == null or not is_instance_valid(p):
+				continue
+			var t: float = p.ray_hit_distance(from, dir, max_dist)
+			if t <= 0.0:
+				continue
+			# 포탈은 벽 표면보다 0.025m 앞에 있다 — 벽 히트보다 훨씬 멀면 벽에 가려진 포탈이다.
+			if surface_dist < INF and t > surface_dist + 0.15:
+				continue
+			if t < best_dist:
+				best_dist = t
+				best_info = p.get_inspect_info()
+	# 5) 출구: 판정 박스 교차.
+	if chamber != null and chamber.exit_node != null and is_instance_valid(chamber.exit_node):
+		var et: float = chamber.exit_node.ray_hit_distance(from, dir, max_dist)
+		if et > 0.0 and (surface_dist == INF or et <= surface_dist + 0.15) and et < best_dist:
+			best_dist = et
+			best_info = chamber.exit_node.get_inspect_info()
+	return best_info
 
 
 func set_skill_tree_open(open: bool) -> void:
@@ -1409,7 +1470,7 @@ func _process(delta: float) -> void:
 			portal_skill_charge = minf(0.3, portal_skill_charge + delta)
 			_update_portal_skill_preview()
 		if inspect_active:
-			hud.show_inspect_info(true, _get_aimed_inspect_info(), player.get_current_height())
+			hud.show_inspect_info(true, _get_aimed_inspect_info(), player.get_current_height(), player.entity_scale)
 		_update_crosshair_feedback()
 	elif state == GameState.EDITOR:
 		var gp := editor.get_ghost_position()

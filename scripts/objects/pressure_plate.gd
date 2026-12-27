@@ -165,6 +165,22 @@ func _refresh_visuals() -> void:
 	if _pad_mesh != null:
 		_pad_mesh.position.y = 0.09 if is_active else 0.14
 	if _label_3d != null:
-		var status := "활성" if is_active else ("%.0f / %.0f kg" % [current_mass, required_mass])
+		# v1.2.2: 발판 위에는 게임 상태(활성/대기)만 상시 표시한다.
+		# 요구 무게·현재 무게 숫자는 Tab(꾹 누르기) 조준 정보 패널에서만 보여 준다.
+		var status := "활성" if is_active else ("감지 중" if current_mass > 0.01 else "대기")
 		_label_3d.text = status
-		_label_3d.modulate = Color("#38e0a0") if is_active else Color("#e9eefb")
+		_label_3d.modulate = Color("#38e0a0") if is_active else (Color("#ffd166") if current_mass > 0.01 else Color("#e9eefb"))
+
+
+## v1.2.2: Tab 조준 정보 — 요구 무게·현재 무게(정밀 kg)·상태.
+func get_inspect_info() -> Dictionary:
+	return {
+		"info_type": "plate",
+		"id": plate_id,
+		"name": "압력 발판",
+		"required_mass": required_mass,
+		"current_mass": current_mass,
+		"is_active": is_active,
+		"latched": latched,
+		"status": ("활성" if is_active else "대기"),
+	}

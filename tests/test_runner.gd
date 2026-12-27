@@ -38,7 +38,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.2.1 (문턱 진입 버그 수정 · 3-1 단차/전용 패널 제거 · 1m 타일·카본 재질 · 포탈 시야 개선) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.2.2 (월드 라벨 제거·Tab 조준 정보 전용화 · 정보 숫자 정합 · HDRI 배경/포탈 배경 수정) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -62,6 +62,7 @@ func _run_all() -> void:
 	await _test_v112_play_feedback_five()
 	await _test_v120_systems()
 	await _test_v121_systems()
+	await _test_v122_systems()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -1531,7 +1532,7 @@ func _test_v112_unified_color_and_slots() -> void:
 	var c_orange: Color = pm.orange_portal.accent_color()
 	check(c_blue.is_equal_approx(c_orange), "두 포탈 강조색 동일", "%s vs %s" % [str(c_blue), str(c_orange)])
 	check(c_blue.is_equal_approx(Color("#3ec8ff")), "통일 강조색 = 선명한 시안 #3ec8ff")
-	check(pm.blue_portal._frame_mat.albedo_color.is_equal_approx(pm.orange_portal._frame_mat.albedo_color) and pm.blue_portal._label_3d.modulate.is_equal_approx(pm.orange_portal._label_3d.modulate), "테두리·배지 색까지 동일")
+	check(pm.blue_portal._frame_mat.albedo_color.is_equal_approx(pm.orange_portal._frame_mat.albedo_color) and pm.blue_portal.accent_color().is_equal_approx(pm.orange_portal.accent_color()) and pm.blue_portal.get_node_or_null("ScaleBadge") == null and pm.orange_portal.get_node_or_null("ScaleBadge") == null, "테두리 색 통일 · 상시 배지(ScaleBadge) 없음(v1.2.2)")
 	var eval := {"valid": true, "position": Vector3(0, 1, 0), "basis": Basis.IDENTITY}
 	pm.update_ghost_preview(true, eval, PortalNodeRef.PortalColor.BLUE, 1.0)
 	var ghost_a: Color = pm._ghost_mat.albedo_color
@@ -2457,9 +2458,283 @@ func _test_v121_portal_view_camera() -> void:
 	pm.blue_portal.place(Vector3(0, 2, -5), Basis.IDENTITY, 1.0)
 	pm.orange_portal.place(Vector3(10, 2, -5), Basis.IDENTITY, 1.0)
 	var pn: PortalNode = pm.blue_portal
-	check(pn._surface_mesh.layers == 2 and pn._frame_mesh.layers == 2 and pn._back_plate_mesh.layers == 2 and pn._label_3d.layers == 2, "포탈 표면·테두리·뒷판·배지 레이어 2 → 포탈 카메라(cull_mask 1)에 출구 포탈 자신의 뒷판이 비치지 않음")
+	check(pn._surface_mesh.layers == 2 and pn._frame_mesh.layers == 2 and pn._back_plate_mesh.layers == 2 and pn.get_node_or_null("ScaleBadge") == null, "포탈 표면·테두리·뒷판 레이어 2 → 포탈 카메라(cull_mask 1)에 출구 포탈 자신의 뒷판이 비치지 않음(상시 배지 없음)")
 	check(pn._surface_shader_mat != null and pn._surface_shader_mat.shader != null and str(pn._surface_shader_mat.shader.code).find("SCREEN_UV") >= 0, "포탈 표면 셰이더가 메시 UV 대신 SCREEN_UV로 SubViewport를 샘플링(비스듬한 시선에서도 화면과 정합)")
 	check(pn._surface_shader_mat != null and pn._surface_shader_mat.shader.get_shader_uniform_list().size() >= 4, "포탈 표면 셰이더 정상 파싱(portal_tex·tex_weight 유니폼)")
 	check(pn.render_mode == "fallback_shader" and pn._surface_mesh.material_override == pn._surface_mat, "헤드리스에서는 기존 폴백 셰이더 재질 유지")
 	check(pn._build_portal_environment() == null, "헤드리스(환경 없음)에서 SubViewport 환경 복제 안전 처리")
 	pm.clear_all()
+
+
+# ── 24. v1.2.2 월드 상시 라벨 제거 · Tab 조준 정보 전용화 · 정보 숫자 정합 · HDRI 배경/포탈 배경 ──
+
+func _spawn_v122_game() -> Node:
+	var sp := "user://t_v122_settings.cfg"
+	var rp := "user://t_v122_records.cfg"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	_spawn(game)
+	return game
+
+
+func _test_v122_systems() -> void:
+	section("24. v1.2.2 월드 라벨 제거 · Tab 조준 정보(기물·포탈·발판·출구) · 숫자 정합 · HDRI 배경/포탈 배경")
+	_cleanup()
+	await process_frame
+	await _test_v122_no_world_labels()
+	await _test_v122_inspect_panel_only_on_tab()
+	await _test_v122_number_formulas_and_hud_text()
+	await _test_v122_environment_background_not_sky()
+
+
+func _test_v122_no_world_labels() -> void:
+	print("  [24-1] 월드 상시 라벨 제거 — 기물 CubeInfoLabel · 포탈 ScaleBadge · 발판 라벨(상태만)")
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v122_game()
+	await process_frame
+	game.start_stage(4)
+	await process_frame
+	var prop: GrabbableCube = game.chamber.spawn_dynamic_prop({
+		"id": "t122_cube", "name": "청록 경량 블록", "shape": "cube", "mass": 0.25,
+		"original_scale": 0.35, "scale": 0.35, "color": "#3ec8ff", "origin_kind": "inventory_item",
+		"pos": Vector3(0.0, 0.5, 3.0),
+	})
+	await physics_frame
+	await physics_frame
+	check(prop.get_node_or_null("CubeInfoLabel") == null, "기물에 상시 라벨(CubeInfoLabel) 없음")
+	var cube_labels := 0
+	for ch in prop.get_children():
+		if ch is Label3D:
+			cube_labels += 1
+	check(cube_labels == 0, "기물 자식 노드에 Label3D 0개 — 굴러갈 때 따라오는 글자 없음")
+	var s_a: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var s_b: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.25)
+	game.portal_mgr.try_place_from_hit(_face_hit(s_b, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	await process_frame
+	var pn: PortalNode = game.portal_mgr.blue_portal
+	check(pn.is_placed and pn.get_node_or_null("ScaleBadge") == null, "포탈에 상시 배율 배지(ScaleBadge) 없음")
+	var portal_labels := 0
+	for ch in pn.get_children():
+		if ch is Label3D:
+			portal_labels += 1
+	check(portal_labels == 0, "포탈 자식 노드에 Label3D 0개")
+	# 발판: 게임 상태(활성/감지 중/대기)만 상시 표시 — 무게 숫자(kg) 없음.
+	var plate: PressurePlate = PlateRef.new()
+	plate.setup("t122_plate", Vector3(0.0, 0.0, 3.0), 8.0, Vector2(2.2, 2.2), false)
+	game.chamber.add_child(plate)
+	game.chamber.plates.append(plate)
+	await process_frame
+	await physics_frame
+	check(plate._label_3d != null and plate._label_3d.text == "대기", "발판 라벨은 상태(대기)만 표시", plate._label_3d.text if plate._label_3d != null else "null")
+	check(not plate._label_3d.text.contains("kg"), "발판 상시 라벨에 무게 숫자(kg) 없음")
+	# 경량 블록(0.25kg)을 발판 위에 올림 → 예전 '%.0f' 반올림이면 '0 / 8 kg'로 잘못 보이던 값.
+	prop.global_position = plate.global_position + Vector3(0.0, 0.35, 0.0)
+	prop.linear_velocity = Vector3.ZERO
+	prop.angular_velocity = Vector3.ZERO
+	for _i in 20:
+		await physics_frame
+	check(absf(plate.current_mass - 0.25) < 0.001 and not plate.is_active, "발판 위 0.25kg 블록 → current_mass 0.25kg (요구 8kg 미달)", "cur=%.3f" % plate.current_mass)
+	check(plate._label_3d.text == "감지 중" and not plate._label_3d.text.contains("kg"), "발판 상시 라벨은 '감지 중' — 숫자 kg 없음", plate._label_3d.text)
+	game.chamber.plates.erase(plate)
+	plate.queue_free()
+	game.portal_mgr.clear_all()
+
+
+func _test_v122_inspect_panel_only_on_tab() -> void:
+	print("  [24-2] Tab(꾹 누르기) 조준 정보 패널 — 포탈/기물/발판/출구 + 실루엣 바 규칙")
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v122_game()
+	await process_frame
+	game.start_stage(4)
+	await process_frame
+	game.set_inspect_active(false)
+	check(not game.hud.inspect_panel.visible, "Tab을 누르지 않으면 조준 정보 패널 숨김")
+	var prop: GrabbableCube = game.chamber.spawn_dynamic_prop({
+		"id": "t122_cube2", "name": "청록 경량 블록", "shape": "cube", "mass": 0.25,
+		"original_scale": 0.35, "scale": 0.35, "color": "#3ec8ff", "origin_kind": "inventory_item",
+		"pos": Vector3(0.0, 0.3, 3.4),
+	})
+	for _i in 30:
+		await physics_frame
+	var s_a: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var s_b: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.25)
+	game.portal_mgr.try_place_from_hit(_face_hit(s_b, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	await process_frame
+	# (a) 빈 벽 조준 → 패널은 뜨되 안내 문구만
+	_aim_player_at(game, game.player.global_position + Vector3(0.0, 1.2, -9.0))
+	game.set_inspect_active(true)
+	check(game.hud.inspect_panel.visible and game.hud.inspect_body.text.find("조준 중인 기물·포탈이 없습니다") >= 0, "빈 벽 조준 시 패널은 뜨고 안내 문구만 표시", game.hud.inspect_body.text)
+	# (b) 기물 조준
+	_aim_player_at(game, prop.global_position)
+	game.set_inspect_active(true)
+	check(game.hud.inspect_title.text.find("청록 경량 블록") >= 0, "기물 조준 + Tab → 기물 이름 표시", game.hud.inspect_title.text)
+	check(game.hud.inspect_body.text.find("0.35x") >= 0 and game.hud.inspect_body.text.find("0.25 kg") >= 0 and game.hud.inspect_body.text.find("0.30m") >= 0, "기물 정보: 배율 0.35x · 무게 0.25 kg · 한 변 0.30m", game.hud.inspect_body.text)
+	check(game.hud.silhouette_bar.visible and absf(game.hud.silhouette_bar.object_height - 0.2975) < 0.001, "기물 정보에는 실루엣 바 표시(높이 0.2975m)")
+	game.set_inspect_active(false)
+	check(not game.hud.inspect_panel.visible, "Tab을 떼면 조준 정보 패널 닫힘")
+	# (c) 포탈 조준
+	_aim_player_at(game, game.portal_mgr.blue_portal.global_position)
+	game.set_inspect_active(true)
+	check(game.hud.inspect_title.text.find("푸른 포탈") >= 0, "포탈 조준 + Tab → 포탈 정보 표시", game.hud.inspect_title.text)
+	check(game.hud.inspect_body.text.find("1.25x") >= 0 and game.hud.inspect_body.text.find("1.81m × 2.81m") >= 0, "포탈 정보: 배율 1.25x · 실제 크기 1.81m × 2.81m", game.hud.inspect_body.text)
+	check(game.hud.inspect_body.text.find("×0.40") >= 0 and game.hud.inspect_body.text.find("0.50x") >= 0, "포탈 정보: 짝(0.5x) 대비 통과 배율 ×0.40", game.hud.inspect_body.text)
+	check(not game.hud.silhouette_bar.visible, "포탈 정보에는 실루엣 바 숨김")
+	game.set_inspect_active(false)
+	# (d) 짝 포탈이 없을 때
+	game.portal_mgr.orange_portal.safe_withdraw()
+	await process_frame
+	_aim_player_at(game, game.portal_mgr.blue_portal.global_position)
+	game.set_inspect_active(true)
+	check(game.hud.inspect_body.text.find("짝 포탈 없음") >= 0 and game.hud.inspect_body.text.find("연결 대기") >= 0, "짝 포탈이 없으면 연결 대기 상태로 표시", game.hud.inspect_body.text)
+	game.set_inspect_active(false)
+	# (e) 발판 조준
+	var plate: PressurePlate = PlateRef.new()
+	plate.setup("t122_plate2", Vector3(2.5, 0.0, 2.4), 8.0, Vector2(2.2, 2.2), false)
+	game.chamber.add_child(plate)
+	game.chamber.plates.append(plate)
+	await process_frame
+	await physics_frame
+	_aim_player_at(game, plate.global_position + Vector3(0.0, 0.12, 0.0))
+	game.set_inspect_active(true)
+	check(game.hud.inspect_title.text == "압력 발판", "발판 조준 + Tab → 압력 발판 정보", game.hud.inspect_title.text)
+	check(game.hud.inspect_body.text.find("요구 무게: 8 kg") >= 0 and game.hud.inspect_body.text.find("현재 0 kg") >= 0, "발판 정보: 요구 8 kg · 현재 0 kg", game.hud.inspect_body.text)
+	check(not game.hud.silhouette_bar.visible, "발판 정보에는 실루엣 바 숨김")
+	game.set_inspect_active(false)
+	# (f) 출구 조준
+	game.player.reset_at(Vector3(0.0, 0.05, -3.0), 0.0, 1.0)
+	await physics_frame
+	_aim_player_at(game, game.chamber.exit_node.global_position + Vector3(0.0, 1.4, 0.0))
+	game.set_inspect_active(true)
+	check(game.hud.inspect_title.text == "출구", "출구 조준 + Tab → 출구 정보", game.hud.inspect_title.text)
+	check(game.hud.inspect_body.text.find("0.72x 이하") >= 0 and game.hud.inspect_body.text.find("현재 1.00x — 미달/초과") >= 0, "출구 정보: 0.72x 이하 · 현재 1.00x 미달/초과", game.hud.inspect_body.text)
+	check(not game.hud.silhouette_bar.visible, "출구 정보에는 실루엣 바 숨김")
+	game.set_inspect_active(false)
+	game.portal_mgr.clear_all()
+
+
+func _test_v122_number_formulas_and_hud_text() -> void:
+	print("  [24-3] 정보 숫자 정합 — 포탈 크기·배율·통과 비율 · 기물 높이·무게 불변 · 발판 kg 정밀 표기")
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v122_game()
+	await process_frame
+	game.start_stage(4)
+	await process_frame
+	var dim_bad := 0
+	for s in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]:
+		var d := PortalMathRef.portal_dimensions(s)
+		if absf(d.x - PortalMathRef.BASE_PORTAL_WIDTH * s) > 0.0001 or absf(d.y - PortalMathRef.BASE_PORTAL_HEIGHT * s) > 0.0001:
+			dim_bad += 1
+	check(dim_bad == 0, "포탈 크기 = 1.45m × 2.25m × 배율 (0.5/0.75/1.0/1.25/1.5/2.0 전부)")
+	var s_a: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var s_b: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.25)
+	game.portal_mgr.try_place_from_hit(_face_hit(s_b, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	await process_frame
+	var binfo: Dictionary = game.portal_mgr.blue_portal.get_inspect_info()
+	var oinfo: Dictionary = game.portal_mgr.orange_portal.get_inspect_info()
+	check(absf(float(binfo["scale"]) - 1.25) < 0.001 and absf(float(binfo["width_m"]) - 1.45 * 1.25) < 0.001 and absf(float(binfo["height_m"]) - 2.25 * 1.25) < 0.001, "푸른 포탈 1.25x 정보: 1.45×1.25=1.8125m · 2.25×1.25=2.8125m", "%s × %s" % [str(binfo["width_m"]), str(binfo["height_m"])])
+	check(absf(float(oinfo["width_m"]) - 0.725) < 0.001 and absf(float(oinfo["height_m"]) - 1.125) < 0.001, "주황 포탈 0.5x 정보: 0.725m × 1.125m")
+	check(absf(float(binfo["pass_ratio"]) - 0.4) < 0.001 and absf(float(binfo["pass_ratio"]) - PortalMathRef.compute_scale_ratio(1.25, 0.5)) < 0.0001, "푸른 포탈(1.25x) → 주황(0.5x) 통과 배율 = 0.5/1.25 = 0.40")
+	check(absf(float(oinfo["pass_ratio"]) - 2.5) < 0.001 and absf(float(oinfo["pass_ratio"]) - PortalMathRef.compute_scale_ratio(0.5, 1.25)) < 0.0001, "주황 포탈(0.5x) → 푸른(1.25x) 통과 배율 = 1.25/0.5 = 2.50")
+	check(bool(binfo["linked"]) and str(binfo["status"]) == "연결됨" and str(binfo["name"]) == "푸른 포탈" and str(oinfo["name"]) == "주황 포탈", "포탈 정보: 종류(푸른/주황)·연결 상태 정확")
+	var surf_size: Vector2 = (game.portal_mgr.blue_portal._surface_mesh.mesh as QuadMesh).size
+	check(absf(surf_size.x - float(binfo["width_m"])) < 0.0001 and absf(surf_size.y - float(binfo["height_m"])) < 0.0001, "포탈 표면 쿼드 크기 == 정보 크기(1.8125 × 2.8125)", str(surf_size))
+	game.hud.show_inspect_info(true, binfo, 1.8, 1.0)
+	check(game.hud.inspect_body.text.find("1.81m × 2.81m") >= 0 and game.hud.inspect_body.text.find("×0.40") >= 0 and game.hud.inspect_body.text.find("1.00x → 0.40x") >= 0, "HUD 포탈 문구: 실제 크기 1.81m × 2.81m · 통과 배율 ×0.40 (1.00x → 0.40x)", game.hud.inspect_body.text)
+	check(not game.hud.silhouette_bar.visible, "HUD 포탈 표시에서 실루엣 바 숨김")
+	game.hud.show_inspect_info(false, {}, 1.8, 1.0)
+	# 기물: 크기 = 0.85m × 배율, 무게 = base_mass 불변
+	var prop: GrabbableCube = game.chamber.spawn_dynamic_prop({
+		"id": "t122_formula", "name": "청록 경량 블록", "shape": "cube", "mass": 0.25,
+		"original_scale": 0.35, "scale": 0.35, "color": "#3ec8ff", "origin_kind": "inventory_item",
+		"pos": Vector3(0.0, 0.3, 3.4),
+	})
+	await physics_frame
+	var ci: Dictionary = prop.get_inspect_info()
+	check(absf(float(ci["height_m"]) - 0.85 * 0.35) < 0.0001 and absf(float(ci["height_m"]) - 0.2975) < 0.0001, "기물 0.35x 높이 = 0.85m × 0.35 = 0.2975m")
+	check(absf(float(ci["scale"]) - 0.35) < 0.0001 and absf(float(ci["original_scale"]) - 0.35) < 0.0001, "기물 현재 배율 0.35x = 원래 배율 0.35x")
+	check(absf(float(ci["mass_kg"]) - 0.25) < 0.0001 and absf(prop.mass - 0.25) < 0.0001 and absf(float(ci["mass_kg"]) - float(ci["base_mass_kg"])) < 0.0001, "기물 무게 0.25 kg == base_mass (무게 불변)")
+	check(str(ci["info_type"]) == "object" and bool(ci["can_recover"]) and str(ci["shape"]) == "상자(큐브)", "기물 정보 종류·형태·원래 크기 회수 가능")
+	prop.set_cube_scale(2.0)
+	await physics_frame
+	var ci_big: Dictionary = prop.get_inspect_info()
+	check(absf(float(ci_big["height_m"]) - 1.70) < 0.001 and absf(float(ci_big["mass_kg"]) - 0.25) < 0.001 and not bool(ci_big["can_recover"]), "2.0x로 커져도 높이 1.70m · 무게 0.25kg 불변 · 회수 불가")
+	# 무게 표기 정밀도: 0.25kg가 '0 kg'으로 반올림되지 않는다.
+	check(HudView.format_mass_kg(0.25) == "0.25 kg" and HudView.format_mass_kg(0.20) == "0.20 kg" and HudView.format_mass_kg(8.0) == "8 kg" and HudView.format_mass_kg(50.0) == "50 kg", "무게 표기: 0.25 kg · 0.20 kg · 8 kg · 50 kg (1kg 미만 소수 유지)")
+	var plate: PressurePlate = PlateRef.new()
+	plate.setup("t122_mass", Vector3(3.0, 0.0, 3.4), 8.0, Vector2(2.2, 2.2), false)
+	game.chamber.add_child(plate)
+	await process_frame
+	prop.set_cube_scale(0.35)
+	prop.global_position = plate.global_position + Vector3(0.0, 0.35, 0.0)
+	prop.linear_velocity = Vector3.ZERO
+	prop.angular_velocity = Vector3.ZERO
+	for _i in 20:
+		await physics_frame
+	check(absf(plate.current_mass - 0.25) < 0.001 and not plate.is_active, "발판 위 경량 블록(0.25kg) → 현 무게 0.25kg (요구 8kg 미달)", "cur=%.3f" % plate.current_mass)
+	game.hud.show_inspect_info(true, plate.get_inspect_info(), 1.8, 1.0)
+	check(game.hud.inspect_body.text.find("요구 무게: 8 kg (현재 0.25 kg)") >= 0 and game.hud.inspect_body.text.find("대기") >= 0, "발판 Tab 정보: 요구 8 kg · 현재 0.25 kg · 대기", game.hud.inspect_body.text)
+	check(not game.hud.silhouette_bar.visible, "HUD 발판 표시에서 실루엣 바 숨김")
+	# 출구 정보 (1-4: max_scale 0.72)
+	var exit_info: Dictionary = game.chamber.exit_node.get_inspect_info()
+	check(str(exit_info["info_type"]) == "exit" and absf(float(exit_info["max_scale"]) - 0.72) < 0.001 and not bool(exit_info["locked"]), "출구 정보: 1-4 출구 max_scale 0.72 · 열림")
+	game.hud.show_inspect_info(true, exit_info, 1.8, 1.0)
+	check(game.hud.inspect_body.text.find("필요 몸집: 0.72x 이하") >= 0 and game.hud.inspect_body.text.find("현재 1.00x — 미달/초과") >= 0, "출구 HUD: 0.72x 이하 · 현재 1.00x 미달/초과", game.hud.inspect_body.text)
+	game.hud.show_inspect_info(true, exit_info, 1.8, 0.5)
+	check(game.hud.inspect_body.text.find("통과 가능") >= 0, "출구 HUD: 현재 0.50x는 통과 가능")
+	game.hud.show_inspect_info(false, {}, 1.8, 1.0)
+	game.portal_mgr.clear_all()
+
+
+func _test_v122_environment_background_not_sky() -> void:
+	print("  [24-4] 배경은 하늘(BG_SKY)이 아닌 단색 — HDRI(스튜디오 삼각대) 노출 차단 · PC/모바일 동일 · 포탈 SubViewport 환경")
+	_cleanup()
+	await process_frame
+	var game: Node = _spawn_v122_game()
+	await process_frame
+	var env: Environment = game.world_env.environment
+	check(env != null and env.background_mode == Environment.BG_COLOR and env.background_mode != Environment.BG_SKY, "게임 월드 환경 background_mode == BG_COLOR (BG_SKY 아님)")
+	check(env.background_color.is_equal_approx(Color(0.03, 0.05, 0.09)), "게임 월드 배경색 = (0.03, 0.05, 0.09)", str(env.background_color))
+	# PC + HDRI 경로: HDRI는 빛·반사에만 쓰이고 배경은 여전히 단색.
+	var pc_env: Environment = game._make_environment(false, true)
+	check(pc_env.sky != null and pc_env.sky.sky_material is PanoramaSkyMaterial, "PC 환경: HDRI 스카이 로드됨(환경광·반사용)")
+	check(pc_env.ambient_light_source == Environment.AMBIENT_SOURCE_SKY and absf(pc_env.ambient_light_sky_contribution - 0.6) < 0.001, "PC 환경: 앰비언트 소스 SKY · sky_contribution 0.6 유지")
+	check(pc_env.reflected_light_source == Environment.REFLECTION_SOURCE_SKY and pc_env.sky.radiance_size == Sky.RADIANCE_SIZE_256, "PC 환경: 반사 소스 SKY · radiance_size 256")
+	check(pc_env.background_mode == Environment.BG_COLOR and pc_env.background_mode != Environment.BG_SKY, "PC 환경(HDRI 로드)에서도 background_mode == BG_COLOR — 삼각대가 배경으로 보이지 않음")
+	check(pc_env.background_color.is_equal_approx(Color(0.03, 0.05, 0.09)), "PC HDRI 환경 배경색 = (0.03, 0.05, 0.09)")
+	# 모바일 경로: HDRI 없음, 같은 배경색.
+	var mob_env: Environment = game._make_environment(true, true)
+	check(mob_env.sky == null and mob_env.background_mode == Environment.BG_COLOR, "모바일 환경: HDRI 없음 · background_mode == BG_COLOR")
+	check(mob_env.background_color.is_equal_approx(pc_env.background_color) and mob_env.background_color.is_equal_approx(env.background_color), "PC(HDRI)·모바일·기본 환경의 배경색이 모두 동일")
+	# HDRI 리소스를 쓰지 않는 분기(헤드리스 등): 기존 경로와 동일.
+	var no_hdr_env: Environment = game._make_environment(false, false)
+	check(no_hdr_env.sky == null and no_hdr_env.background_mode == Environment.BG_COLOR and no_hdr_env.ambient_light_source == Environment.AMBIENT_SOURCE_COLOR, "HDRI 미사용 분기: 스카이 없음 · 앰비언트 컬러 · 배경 단색")
+	# 포탈 SubViewport 환경: 실제 _portal_cam.environment 경로 검증.
+	game.start_stage(4)
+	await process_frame
+	var s_a: StaticBody3D = _find_wall_surface(game.chamber, Vector3(1, 0, 0))
+	var s_b: StaticBody3D = _find_wall_surface(game.chamber, Vector3(-1, 0, 0))
+	game.portal_mgr.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	game.portal_mgr.try_place_from_hit(_face_hit(s_b, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	await process_frame
+	var pn: PortalNode = game.portal_mgr.blue_portal
+	pn.allow_headless_subviewport = true
+	var sv_ok: bool = pn._ensure_subviewport()
+	check(sv_ok and pn._portal_cam != null and pn._portal_cam.environment != null, "포탈 SubViewport·_portal_cam 생성(헤드리스 테스트 허용 플래그)")
+	if pn._portal_cam != null and pn._portal_cam.environment != null:
+		check(pn._portal_cam.environment.background_mode == Environment.BG_COLOR and pn._portal_cam.environment.background_mode != Environment.BG_SKY, "포탈 _portal_cam.environment background_mode == BG_COLOR (BG_SKY 아님)")
+		check(pn._portal_cam.environment.background_color.is_equal_approx(Color(0.03, 0.05, 0.09)), "포탈 _portal_cam 환경 배경색 = (0.03, 0.05, 0.09)")
+	# 세계 환경을 일부러 하늘로 바꿔도 포탈 환경은 BG_COLOR 강제.
+	env.background_mode = Environment.BG_SKY
+	var dup_env: Environment = pn._build_portal_environment()
+	check(dup_env != null and dup_env.background_mode == Environment.BG_COLOR and dup_env.background_color.is_equal_approx(Color(0.03, 0.05, 0.09)), "세계 환경이 BG_SKY여도 포탈 SubViewport 환경은 BG_COLOR로 강제")
+	env.background_mode = Environment.BG_COLOR
+	game.portal_mgr.clear_all()

@@ -32,6 +32,11 @@ const APERTURE_EJECT_PUSH := 0.35
 const APERTURE_LATERAL_RADIUS_FRACTION := 0.25
 const APERTURE_MIN_VERTICAL_OVERLAP := 0.25
 
+## v1.2.2: 포탈 위 상시 배지(ScaleBadge Label3D) 제거 — 배율·크기·연결 비율은 Tab 조준 정보 패널에서만 본다.
+## v1.2.2: 포탈 SubViewport 환경은 항상 단색 배경(BG_COLOR) — HDRI(스튜디오 사진)는 환경광·반사에만 쓰고
+##   포탈 너머 배경으로 스튜디오 장비(카메라 삼각대)가 보이지 않게 한다.
+const PORTAL_BG_COLOR := Color(0.03, 0.05, 0.09)
+
 ## v1.2.1: 포탈 표면 셰이더 — 메시 UV(포탈 사각형에 화면 전체를 늘려 붙이던 방식) 대신
 ## 메인 화면의 SCREEN_UV로 SubViewport 텍스처를 샘플링해, 어떤 각도로 보더라도
 ## 가상 카메라 시점과 정확히 맞물리는 '창문'처럼 보이게 한다.
@@ -80,7 +85,6 @@ var _portal_cam: Camera3D
 var _surface_mat: StandardMaterial3D
 var _surface_shader_mat: ShaderMaterial
 var _frame_mat: StandardMaterial3D
-var _label_3d: Label3D
 var _pulse_time: float = 0.0
 var _cooldowns: Dictionary = {}
 var _tracked_bodies: Dictionary = {}
@@ -93,6 +97,8 @@ var _aperture_last_p: Dictionary = {}      # instance_id -> float (마지막 침
 var last_aperture_open_count: int = 0
 var last_teleport_p: float = 0.0            # 마지막 평면 통과 텔레포트 직전 침입 깊이 p (음수 = 평면 안쪽)
 var last_teleport_body_id: int = 0
+## v1.2.2: 헤드리스 테스트에서도 SubViewport 포탈 카메라 환경을 검증할 수 있게 하는 테스트 전용 허용 플래그.
+var allow_headless_subviewport: bool = false
 
 
 func _init(p_color: int = PortalColor.BLUE) -> void:
@@ -114,6 +120,53 @@ func _exit_tree() -> void:
 
 func accent_color() -> Color:
 	return UNIFIED_ACCENT_COLOR
+
+
+## v1.2.2: Tab 조준 정보 — 포탈은 물리 바디가 없어 시선 레이와 포탈 평면(개구부)의 교차로 판정한다.
+## 반환값은 카메라에서 포탈 개구부까지의 거리(m), 조준하지 않았으면 -1.0.
+func ray_hit_distance(origin: Vector3, dir: Vector3, max_dist: float) -> float:
+	if not is_placed or not visible:
+		return -1.0
+	var nrm := global_transform.basis.z.normalized()
+	var denom := dir.dot(nrm)
+	if absf(denom) < 0.0001:
+		return -1.0
+	var t := (global_position - origin).dot(nrm) / denom
+	if t <= 0.02 or t > max_dist:
+		return -1.0
+	var point := origin + dir * t
+	var local := global_transform.basis.transposed() * (point - global_position)
+	var dim := PortalMathRef.portal_dimensions(portal_scale)
+	if absf(local.x) <= dim.x * 0.5 and absf(local.y) <= dim.y * 0.5:
+		return t
+	return -1.0
+
+
+## v1.2.2: Tab 조준 정보 — 종류·배율·실제 크기(가로×세로 m)·연결 상태·짝 포탈 대비 통과 배율.
+func get_inspect_info() -> Dictionary:
+	var dim := PortalMathRef.portal_dimensions(portal_scale)
+	var linked_ok := linked_portal != null and is_instance_valid(linked_portal) and linked_portal.is_placed
+	var linked_scale := linked_portal.portal_scale if linked_ok else 0.0
+	var ratio := PortalMathRef.compute_scale_ratio(portal_scale, linked_scale) if linked_ok else 0.0
+	var color_label := "푸른" if portal_color == PortalColor.BLUE else "주황"
+	return {
+		"info_type": "portal",
+		"id": name,
+		"name": "%s 포탈" % color_label,
+		"color_name": color_label,
+		"portal_color": portal_color,
+		"scale": portal_scale,
+		"base_scale": 1.0,
+		"base_width_m": PortalMathRef.BASE_PORTAL_WIDTH,
+		"base_height_m": PortalMathRef.BASE_PORTAL_HEIGHT,
+		"width_m": dim.x,
+		"height_m": dim.y,
+		"is_placed": is_placed,
+		"linked": linked_ok,
+		"linked_scale": linked_scale,
+		"pass_ratio": ratio,
+		"status": ("연결됨" if linked_ok else "설치됨 · 짝 포탈 없음"),
+	}
 
 
 func _build_visuals() -> void:
@@ -166,17 +219,7 @@ func _build_visuals() -> void:
 	_surface_mesh.position = Vector3(0.0, 0.0, 0.015)
 	_surface_mesh.layers = 2
 	add_child(_surface_mesh)
-
-	_label_3d = Label3D.new()
-	_label_3d.name = "ScaleBadge"
-	_label_3d.layers = 2
-	_label_3d.pixel_size = 0.008
-	_label_3d.font_size = 38
-	_label_3d.modulate = accent_color()
-	_label_3d.outline_modulate = Color(0.02, 0.03, 0.06, 0.95)
-	_label_3d.outline_size = 10
-	_label_3d.position = Vector3(0.0, 1.25, 0.06)
-	add_child(_label_3d)
+	# v1.2.2: 포탈 위 상시 배지(ScaleBadge) 제거 — 배율은 Tab 조준 정보 패널에서만 표시한다.
 
 	_rebuild_geometry()
 
@@ -207,7 +250,7 @@ func _safe_tex_size(sz: Vector2i) -> Vector2i:
 
 
 func _ensure_subviewport() -> bool:
-	if DisplayServer.get_name() == "headless" or not is_inside_tree():
+	if (DisplayServer.get_name() == "headless" and not allow_headless_subviewport) or not is_inside_tree():
 		return false
 	if _sub_viewport != null and is_instance_valid(_sub_viewport) and _portal_cam != null and is_instance_valid(_portal_cam):
 		_sub_viewport.size = _safe_tex_size(last_viewport_size)
@@ -230,14 +273,23 @@ func _ensure_subviewport() -> bool:
 	_portal_cam.cull_mask = 1
 	# v1.2.1: 메인 뷰포트가 한 번 톤매핑한 포탈 텍스처를 다시 톤매핑하지 않도록
 	# SubViewport는 선형 톤매핑 환경을 쓴다(이중 톤매핑으로 어둡고 뿌옇게 보이던 문제).
-	var portal_env := _build_portal_environment()
-	if portal_env != null:
-		_portal_cam.environment = portal_env
+	apply_portal_environment_to_camera(_portal_cam)
 	_sub_viewport.add_child(_portal_cam)
 	return true
 
 
+## SubViewport 포탈 카메라에 세계 환경 복제본(선형 톤매핑·단색 배경)을 붙인다.
+## 헤드리스 테스트에서도 같은 경로를 검증할 수 있게 분리했다.
+func apply_portal_environment_to_camera(cam: Camera3D) -> void:
+	if cam == null or not is_instance_valid(cam):
+		return
+	var portal_env := _build_portal_environment()
+	if portal_env != null:
+		cam.environment = portal_env
+
+
 ## v1.2.1: 세계 환경을 복제해 톤매핑만 선형으로 바꾼 SubViewport 전용 환경.
+## v1.2.2: 배경은 반드시 BG_COLOR(같은 단색) — 세계 환경이 하늘(SKY)로 바뀌어도 HDRI 배경이 포탈 너머로 비치지 않는다.
 func _build_portal_environment() -> Environment:
 	if not is_inside_tree():
 		return null
@@ -251,6 +303,8 @@ func _build_portal_environment() -> Environment:
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.glow_enabled = false
 	env.adjustment_enabled = false
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = PORTAL_BG_COLOR
 	return env
 
 
@@ -300,10 +354,6 @@ func _rebuild_geometry() -> void:
 		# (작은 플레이어의 머리끝이 개구부 아래쪽에 걸쳐도 Area3D가 놓치지 않는다)
 		box.size = Vector3(w, h, maxf(0.85 * portal_scale, 0.65))
 		_trigger_shape.position = Vector3(0.0, 0.0, box.size.z * 0.35)
-
-	if _label_3d != null:
-		_label_3d.text = "%.2fx" % portal_scale
-		_label_3d.position = Vector3(0.0, h * 0.5 + border + 0.16, 0.06)
 
 
 static func _add_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3) -> void:

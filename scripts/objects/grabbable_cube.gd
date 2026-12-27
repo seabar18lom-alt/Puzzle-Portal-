@@ -25,7 +25,6 @@ var inventory_item_meta: Dictionary = {}
 
 var _mesh_inst: MeshInstance3D
 var _col_shape: CollisionShape3D
-var _label_3d: Label3D
 var _mat: StandardMaterial3D
 
 
@@ -106,16 +105,8 @@ func _build_visuals() -> void:
 	_mat.emission_energy_multiplier = 0.25 if origin_kind == "heavy_prop" else 0.45
 	_mesh_inst.material_override = _mat
 	add_child(_mesh_inst)
-
-	_label_3d = Label3D.new()
-	_label_3d.name = "CubeInfoLabel"
-	_label_3d.pixel_size = 0.0065
-	_label_3d.font_size = 34
-	_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label_3d.modulate = Color("#e9eefb")
-	_label_3d.outline_modulate = Color(0.02, 0.03, 0.06, 0.95)
-	_label_3d.outline_size = 8
-	add_child(_label_3d)
+	# v1.2.2: 기물 위 상시 라벨(CubeInfoLabel) 제거 — 이름·배율·무게는 Tab(꾹 누르기) 조준 정보 패널에서만 보여 준다.
+	# (보이기용 자식 노드가 RigidBody3D에 달려 있어 블록이 구르면 글자도 같이 구르던 문제의 근본 해결)
 
 	_rebuild_shape_nodes()
 
@@ -160,10 +151,6 @@ func set_cube_scale(new_scale: float) -> void:
 			sm.height = sz
 		elif _mesh_inst.mesh is BoxMesh:
 			(_mesh_inst.mesh as BoxMesh).size = Vector3.ONE * sz
-	if _label_3d != null:
-		_label_3d.position = Vector3(0.0, sz * 0.5 + 0.24, 0.0)
-		var mass_txt := ("%.2fkg" % mass) if mass < 1.0 else ("%.0fkg" % mass)
-		_label_3d.text = "%s · %.2fx · %s" % [display_name, cube_scale, mass_txt]
 	emit_signal("scale_changed", cube_scale, mass)
 
 
@@ -200,17 +187,26 @@ func apply_throw(throw_velocity: Vector3) -> void:
 
 
 func get_inspect_info() -> Dictionary:
+	# v1.2.2: Tab 조준 정보 — 표시 숫자의 계산 근거를 그대로 담는다.
+	# 크기 = BASE_CUBE_SIZE(0.85m) × 현재 배율, 무게 = base_mass(무게 불변 규칙으로 항상 동일).
 	var sz := PortalMathRef.BASE_CUBE_SIZE * cube_scale
 	return {
+		"info_type": "object",
 		"id": cube_id,
 		"name": display_name,
 		"shape": "구(공)" if shape_kind == "sphere" else "상자(큐브)",
+		"shape_kind": shape_kind,
 		"origin_kind": origin_kind,
 		"scale": cube_scale,
 		"original_scale": original_scale,
+		"base_size_m": PortalMathRef.BASE_CUBE_SIZE,
 		"height_m": sz,
+		"width_m": sz,
+		"depth_m": sz,
 		"mass_kg": mass,
+		"base_mass_kg": base_mass,
 		"can_grab": can_grab(),
+		"can_push": can_push(),
 		"can_recover": can_recover_to_inventory(),
 	}
 

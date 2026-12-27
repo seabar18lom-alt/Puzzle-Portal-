@@ -4,7 +4,7 @@ extends Control
 ## - 상단 정보 바 (스테이지, 몸집·무게 불변 표시, 발사 배율, 연결 비율, 타이머, 렌더/LOD 상태)
 ## - 중앙 동적 크로스헤어 + 발사 플래시 (손·총 뷰모델 없음)
 ## - E 포탈 설치 스킬 HUD (0.3초 연출 + 배율 막대 슬라이더 0.5x~2.0x + 색/배율/가로×세로/설치 가능 사유)
-## - Tab(꾹 누르기) 조준 기물 정보 + 캐릭터 키 대비 비율 실루엣 막대
+## - Tab(꾹 누르기) 조준 정보(기물·포탈·발판·출구) + 캐릭터 키 대비 비율 실루엣 막대(기물만) — v1.2.2
 ## - X 스킬 트리 오버레이 (노드 마우스 호버/모바일 탭 시 설명·키·해금 조건 툴팁)
 ## - 하단 1~9 퀵슬롯 바 + 자막 배너 + 힌트
 
@@ -220,9 +220,9 @@ func _build_ui() -> void:
 	inspect_panel.name = "InspectInfoPanel"
 	inspect_panel.set_anchors_preset(Control.PRESET_CENTER_LEFT)
 	inspect_panel.offset_left = 18
-	inspect_panel.offset_top = -125
-	inspect_panel.offset_right = 330
-	inspect_panel.offset_bottom = 125
+	inspect_panel.offset_top = -150
+	inspect_panel.offset_right = 370
+	inspect_panel.offset_bottom = 150
 	inspect_panel.visible = false
 	inspect_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.92), UiThemeRef.ORANGE, 12, 2))
@@ -231,9 +231,9 @@ func _build_ui() -> void:
 	var ivb := VBoxContainer.new()
 	ivb.add_theme_constant_override("separation", 6)
 	inspect_panel.add_child(ivb)
-	inspect_title = _make_label("기물 정보 (Tab)", UiThemeRef.ORANGE, 15, true)
+	inspect_title = _make_label("조준 정보 (Tab)", UiThemeRef.ORANGE, 15, true)
 	ivb.add_child(inspect_title)
-	inspect_body = _make_label("조준 중인 기물이 없습니다.", UiThemeRef.INK, 13, false)
+	inspect_body = _make_label("조준 중인 기물·포탈이 없습니다.", UiThemeRef.INK, 13, false)
 	inspect_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ivb.add_child(inspect_body)
 	silhouette_bar = SilhouetteRatioBar.new()
@@ -297,7 +297,7 @@ func _build_ui() -> void:
 
 	# 하단 PC 조작 바
 	controls_bar = _make_label(
-		"WASD 이동 · Shift 달리기 · C 앉기 · E 포탈 설치(드래그 배율) · Q 회수 · F 집기/던지기 · Tab 기물정보 · X 스킬트리 · 1~9 퀵슬롯 · F1 개발자 · F3 디버그",
+		"WASD 이동 · Shift 달리기 · C 앉기 · E 포탈 설치(드래그 배율) · Q 회수 · F 집기/던지기 · Tab 조준정보 · X 스킬트리 · 1~9 퀵슬롯 · F1 개발자 · F3 디버그",
 		UiThemeRef.DIM,
 		11,
 		false
@@ -461,29 +461,137 @@ func update_placement_hud(active: bool, color_name: String, p_scale: float, vali
 	placement_bar.value = clampf(p_scale, 0.5, 2.0)
 
 
-func show_inspect_info(show_now: bool, info: Dictionary, player_height: float) -> void:
+## v1.2.2: 무게 표기 — 정수 kg은 소수점 없이, 1kg 미만·소수는 2자리까지(0.25 kg) 정밀하게 보여 준다.
+static func format_mass_kg(mass_val: float) -> String:
+	if absf(mass_val - round(mass_val)) < 0.005:
+		return "%.0f kg" % mass_val
+	return "%.2f kg" % mass_val
+
+
+static func scale_range_text(mins: float, maxs: float) -> String:
+	if mins > 0.01 and maxs < 50.0:
+		return "%.2fx ~ %.2fx" % [mins, maxs]
+	if mins > 0.01:
+		return "%.2fx 이상" % mins
+	return "%.2fx 이하" % maxs
+
+
+func show_inspect_info(show_now: bool, info: Dictionary, player_height: float, player_scale := 1.0) -> void:
 	inspect_panel.visible = show_now
 	if not show_now:
 		return
 	if info.is_empty():
-		inspect_title.text = "기물 정보 (Tab)"
-		inspect_body.text = "조준 중인 기물이 없습니다.\n캐릭터 현재 키: %.2fm" % player_height
+		inspect_title.text = "조준 정보 (Tab)"
+		inspect_title.add_theme_color_override("font_color", UiThemeRef.ORANGE)
+		inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.92), UiThemeRef.ORANGE, 12, 2))
+		inspect_body.text = "조준 중인 기물·포탈이 없습니다.\n캐릭터 현재 키: %.2fm (%.2fx)" % [player_height, player_scale]
+		silhouette_bar.visible = true
 		silhouette_bar.player_height = player_height
 		silhouette_bar.object_height = 0.0
 		silhouette_bar.queue_redraw()
 		return
-	var obj_h := float(info.get("height_m", 0.85))
+	var info_type := str(info.get("info_type", "object"))
+	if info_type == "portal":
+		_show_portal_inspect(info, player_scale)
+		return
+	if info_type == "plate":
+		_show_plate_inspect(info)
+		return
+	if info_type == "exit":
+		_show_exit_inspect(info, player_scale)
+		return
+	_show_object_inspect(info, player_height)
+
+
+## v1.2.2: 포탈 조준 정보 — 종류·배율·실제 크기(가로×세로 m)·연결 상태·짝 대비 통과 배율.
+func _show_portal_inspect(info: Dictionary, player_scale: float) -> void:
+	silhouette_bar.visible = false
+	inspect_title.add_theme_color_override("font_color", UiThemeRef.CYAN)
+	inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.94), UiThemeRef.CYAN, 12, 2))
+	var color_name := str(info.get("color_name", "푸른"))
+	inspect_title.text = "%s 포탈 (포탈)" % color_name
+	var pscale := float(info.get("scale", 1.0))
+	var w := float(info.get("width_m", PortalMathRef.BASE_PORTAL_WIDTH * pscale))
+	var h := float(info.get("height_m", PortalMathRef.BASE_PORTAL_HEIGHT * pscale))
+	var lines: Array[String] = []
+	lines.append("배율: %.2fx (기본 1.00x = %.2fm × %.2fm)" % [pscale, float(info.get("base_width_m", PortalMathRef.BASE_PORTAL_WIDTH)), float(info.get("base_height_m", PortalMathRef.BASE_PORTAL_HEIGHT))])
+	lines.append("실제 크기: %.2fm × %.2fm (가로 × 세로)" % [w, h])
+	if bool(info.get("linked", false)):
+		var lscale := float(info.get("linked_scale", 1.0))
+		var ratio := float(info.get("pass_ratio", 1.0))
+		var out_scale := clampf(player_scale * ratio, PortalMathRef.MIN_ENTITY_SCALE, PortalMathRef.MAX_ENTITY_SCALE)
+		lines.append("상태: 연결됨 · 짝 포탈 %.2fx" % lscale)
+		lines.append("짝 대비 통과 배율: ×%.2f (현재 %.2fx → %.2fx)" % [ratio, player_scale, out_scale])
+	else:
+		lines.append("상태: %s" % str(info.get("status", "설치됨 · 짝 포탈 없음")))
+		lines.append("짝 대비 통과 배율: 연결 대기 중")
+	inspect_body.text = "\n".join(lines)
+
+
+## v1.2.2: 압력 발판 조준 정보 — 요구 무게·현재 무게(정밀)·상태.
+func _show_plate_inspect(info: Dictionary) -> void:
+	silhouette_bar.visible = false
+	inspect_title.add_theme_color_override("font_color", UiThemeRef.MINT)
+	inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.94), UiThemeRef.MINT, 12, 2))
+	inspect_title.text = "압력 발판"
+	var cur := float(info.get("current_mass", 0.0))
+	var req := float(info.get("required_mass", 0.0))
+	var active := bool(info.get("is_active", false))
+	var latch_txt := " · 래치(한 번 켜지면 유지)" if bool(info.get("latched", false)) else ""
+	inspect_body.text = "요구 무게: %s (현재 %s)\n상태: %s%s" % [format_mass_kg(req), format_mass_kg(cur), ("활성" if active else "대기"), latch_txt]
+
+
+## v1.2.2: 출구 조준 정보 — 잠금·필요 몸집 범위와 현재 몸집 통과 여부.
+func _show_exit_inspect(info: Dictionary, player_scale: float) -> void:
+	silhouette_bar.visible = false
+	inspect_title.add_theme_color_override("font_color", UiThemeRef.MINT)
+	inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.94), UiThemeRef.MINT, 12, 2))
+	var ename := str(info.get("name", "출구"))
+	inspect_title.text = ename if ename == "출구" else "%s (출구)" % ename
+	var lines: Array[String] = []
+	lines.append("상태: %s" % ("잠김 (장치를 먼저 활성화)" if bool(info.get("locked", false)) else "열림"))
+	var mins := float(info.get("min_scale", 0.0))
+	var maxs := float(info.get("max_scale", 99.0))
+	if mins <= 0.01 and maxs >= 50.0:
+		lines.append("필요 몸집: 제한 없음 (현재 %.2fx 통과 가능)" % player_scale)
+	else:
+		var ok := player_scale >= mins - 0.02 and player_scale <= maxs + 0.02
+		lines.append("필요 몸집: %s (현재 %.2fx — %s)" % [scale_range_text(mins, maxs), player_scale, ("통과 가능" if ok else "미달/초과")])
+	inspect_body.text = "\n".join(lines)
+
+
+## v1.2.2: 기물 조준 정보 — 이름·현 배율·원래 배율·크기 m·캐릭터 키 대비 %·무게 kg(불변)·회수 가능.
+func _show_object_inspect(info: Dictionary, player_height: float) -> void:
+	var obj_h := float(info.get("height_m", PortalMathRef.BASE_CUBE_SIZE * float(info.get("scale", 1.0))))
 	var ratio := obj_h / maxf(player_height, 0.1)
-	var rec_txt := "회수 가능 (원래 크기)" if bool(info.get("can_recover", false)) else ("회수 불가 (원래 큰 기물)" if str(info.get("origin_kind", "")) != "inventory_item" else "원래 크기(%.2fx) 축소 시 회수 가능" % float(info.get("original_scale", 0.35)))
+	var origin_kind := str(info.get("origin_kind", ""))
+	var orig_scale := float(info.get("original_scale", 1.0))
+	var rec_txt := ""
+	if bool(info.get("can_recover", false)):
+		rec_txt = "가능 (원래 크기 %.2fx)" % orig_scale
+	elif origin_kind == "inventory_item":
+		rec_txt = "원래 크기(%.2fx)로 줄이면 가능" % orig_scale
+	elif origin_kind == "heavy_prop":
+		rec_txt = "불가 (무거운 대형 기물 — 들기·밀기 불가)"
+	else:
+		rec_txt = "불가 (일반 기물 — 인벤토리 아이템 아님)"
+	var shape_kind := str(info.get("shape_kind", ""))
+	if shape_kind.is_empty():
+		shape_kind = "sphere" if str(info.get("shape", "")).begins_with("구") else "cube"
+	var dim_txt := "지름: %.2fm (구)" % obj_h if shape_kind == "sphere" else "한 변(높이): %.2fm (정육면체)" % obj_h
 	inspect_title.text = "%s (%s)" % [str(info.get("name", "기물")), str(info.get("shape", "큐브"))]
-	inspect_body.text = "배율: %.2fx (원본 %.2fx) · 무게: %.2fkg (불변)\n높이: %.2fm (캐릭터 대비 %.0f%%)\n상태: %s" % [
+	inspect_title.add_theme_color_override("font_color", UiThemeRef.ORANGE)
+	inspect_panel.add_theme_stylebox_override("panel", UiThemeRef.stylebox(Color(0.03, 0.05, 0.10, 0.92), UiThemeRef.ORANGE, 12, 2))
+	inspect_body.text = "배율: %.2fx (원래 %.2fx)\n무게: %s (크기 변해도 불변)\n%s\n캐릭터 키: %.2fm 대비 %.0f%%\n회수: %s" % [
 		float(info.get("scale", 1.0)),
-		float(info.get("original_scale", 1.0)),
-		float(info.get("mass_kg", 10.0)),
-		obj_h,
+		orig_scale,
+		format_mass_kg(float(info.get("mass_kg", 10.0))),
+		dim_txt,
+		player_height,
 		ratio * 100.0,
 		rec_txt,
 	]
+	silhouette_bar.visible = true
 	silhouette_bar.player_height = player_height
 	silhouette_bar.object_height = obj_h
 	silhouette_bar.queue_redraw()

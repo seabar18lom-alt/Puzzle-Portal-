@@ -1,9 +1,9 @@
-# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.2.1 — 1인칭 3D + 창작모드
+# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.2.2 — 1인칭 3D + 창작모드
 
 **색 통일 포탈의 크기 비율(`0.5x ~ 2.0x`)**에 따라 통과한 플레이어·사물의 **크기·이동속도·점프력**이 물리적으로 변환되는 **진짜 1인칭 3D 퍼즐 게임**입니다. (무게 `kg`는 포탈 통과 시 불변)
 
 - 엔진: **Godot 4.7.2** (GDScript · 3D `CharacterBody3D` + `Camera3D` + 거리 LOD `SubViewport` 포탈 투과 · GL Compatibility)
-- 버전: **v1.2.1** — **낮은 블록 앞면 포탈 문턱 진입 버그 수정 · 3-1 높은 단차 제거·출구 바닥화 · 전용 포탈 패널 제거 · 포탈 가능=1m 정사각 타일 / 불가능=검은 카본 직조 재질 · 포탈 시야(클리핑·SCREEN_UV·종횡비·톤매핑) 개선** + v1.2.0 기능 전체 유지
+- 버전: **v1.2.2** — **월드 상시 라벨 제거 · Tab(꾹 누르기) 조준 정보 통합(기물·포탈·발판·출구) · 정보 숫자 정합 · HDRI(스튜디오 삼각대) 배경 노출 수정** + v1.2.1 기능 전체 유지
 - 플랫폼: **Windows 64비트 EXE** · **Android APK (디버그 서명)** — GitHub Actions 자동 검증·빌드·릴리스
 - 기존 2D/2.5D 사이드뷰 버전(`v0.1.0 ~ v0.3.0`)은 Git 태그 `v0.3.0` 및 [`docs/legacy-2d/`](docs/legacy-2d/README.md)에 보존되어 있습니다.
 
@@ -46,6 +46,15 @@
 - **좌측 가상 스틱** 이동 · **우측 영역 드래그** 시점 회전
 - **우측 버튼**: 포탈(통일) · 배율 · `Q` 회수(바라보는 포탈만) · `F` 잡기/던지기 · `C` 앉기 토글 · 점프 · `Tab` 정보 · `X` 스킬 트리 · 리셋 · 메뉴
 - Android 첫 실행은 안정성을 위해 **안전 모드(`SubViewport OFF`, `MSAA 0`)**로 시작하며 설정 메뉴에서 자유롭게 전환할 수 있습니다.
+
+---
+
+## v1.2.2 월드 라벨 제거 · Tab 조준 정보 · HDRI 배경(삼각대) 수정
+
+- **월드 상시 라벨 제거**: 기물의 `CubeInfoLabel`(이름·배율·무게)과 포탈의 `ScaleBadge`(배율)를 완전히 제거했습니다. 기물 라벨이 RigidBody3D의 자식이라 블록이 구르면 글자도 같이 굴러가던 문제가 근본 해결됩니다. 압력 발판은 상태(`활성`/`감지 중`/`대기`)만 표시하고, 출구 안내는 유지합니다.
+- **Tab(꾹 누르기) 조준 정보 통합**: Tab을 누르고 있는 동안 조준한 대상의 정보가 보이고 떼면 닫힙니다. 기물(이름·현재/원래 배율·무게 kg 불변·한 변/지름 m·캐릭터 키 대비 %·회수 가능 + 실루엣 바), 포탈(종류·배율·실제 크기 가로×세로 m·연결 상태·짝 대비 통과 배율), 압력 발판(요구/현재 무게·상태), 출구(잠금·필요 몸집 범위·현재 몸집 통과 여부)를 표시합니다. 포탈·발판·출구 정보에는 실루엣 바를 숨깁니다.
+- **정보 숫자 정합**: 기물 크기 `0.85m × 배율`(0.35x → 0.2975m → 0.30m), 무게 `base_mass` 불변, 포탈 크기 `1.45m × 2.25m × 배율`(1.25x → 1.81m × 2.81m), 짝 대비 통과 배율 `짝 배율 ÷ 이 포탈 배율`(1.25x → 0.5x = ×0.40)을 테스트로 고정했습니다. 발판의 `0.25kg`가 `0 / 8 kg`로 반올림되던 표기와 일반 기물 회수 문구도 고쳤습니다.
+- **HDRI(카메라 삼각대) 배경 수정**: PC에서 스튜디오 HDRI(`studio_small_08_1k.hdr`)를 배경 하늘(`BG_SKY`)로 노출해 방 틈·포탈 너머로 카메라 삼각대가 보이던 문제를 고쳤습니다. HDRI는 환경광·반사(`AMBIENT_SOURCE_SKY`·`REFLECTION_SOURCE_SKY`·`radiance_size 256`)에만 쓰고, 화면 배경은 항상 단색 `Color(0.03, 0.05, 0.09)`입니다. 포탈 SubViewport 환경도 배경을 단색으로 강제하며 PC·모바일 배경색이 같습니다.
 
 ---
 
@@ -129,10 +138,10 @@ scripts/
     ui_theme.gd / hud.gd / menu.gd / touch_controls.gd / editor_ui.gd
     crash_dialog.gd / debug_overlay.gd / dev_panel.gd
 tests/
-  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (424 checks)
+  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (565 checks)
 docs/
   legacy-2d/                      v0.1.0~v0.3.0 2D 버전 기록
-  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md / v1.2.0.md
+  release-notes-v1.0.0.md / v1.1.0.md / v1.1.1.md / v1.1.2.md / v1.2.0.md / v1.2.1.md / v1.2.2.md
 ```
 
 ---
@@ -151,5 +160,5 @@ godot --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk
 
 ## 다운로드 · 라이선스
 
-- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.2.0-win64.exe` 또는 `PortalPuzzle-v1.2.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
+- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.2.2-win64.exe` 또는 `PortalPuzzle-v1.2.2-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
 - 외부 CC0/OFL 에셋 출처는 [`CREDITS.md`](CREDITS.md)를 참고하세요.

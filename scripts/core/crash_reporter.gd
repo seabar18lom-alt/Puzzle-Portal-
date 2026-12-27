@@ -6,7 +6,7 @@ extends Node
 ## - 정상 종료 시 running.lock 삭제로 오탐 방지
 ## - 개인정보·토큰을 포함하지 않고 공개 GitHub 이슈 프리필 URL 생성
 
-const APP_VERSION := "1.2.1"
+const APP_VERSION := "1.2.2"
 const REPO_ISSUES_URL := "https://github.com/seabar18lom-alt/Puzzle-Portal-/issues/new"
 
 var base_dir: String = "user://crash_logs"

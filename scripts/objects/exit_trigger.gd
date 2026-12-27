@@ -11,6 +11,10 @@ var max_scale: float = 99.0
 var locked: bool = false
 var is_ending_core: bool = false
 
+## v1.2.2: Tab 조준 정보용 출구 판정 박스(ExitArea 충돌 박스와 동일).
+const EXIT_BOX_SIZE := Vector3(2.2, 2.8, 2.2)
+const EXIT_BOX_CENTER := Vector3(0.0, 1.4, 0.0)
+
 var _area: Area3D
 var _glow_mat: StandardMaterial3D
 var _label_3d: Label3D
@@ -141,3 +145,48 @@ func _on_body_entered(body: Node3D) -> void:
 	if sc == null:
 		return
 	check_player_entry(float(sc))
+
+
+## v1.2.2: Tab 조준 정보 — 출구는 물리 바디가 없어 시선 레이와 판정 박스의 교차로 찾는다.
+## 반환값은 카메라에서 출구 박스까지의 거리(m), 조준하지 않았으면 -1.0.
+func ray_hit_distance(origin: Vector3, dir: Vector3, max_dist: float) -> float:
+	var inv := global_transform.affine_inverse()
+	var o: Vector3 = inv * origin
+	var d: Vector3 = inv.basis * dir
+	var half := EXIT_BOX_SIZE * 0.5
+	var tmin := 0.0
+	var tmax := max_dist
+	for axis in 3:
+		var oi: float = o[axis] - EXIT_BOX_CENTER[axis]
+		var di: float = d[axis]
+		if absf(di) < 0.000001:
+			if absf(oi) > half[axis]:
+				return -1.0
+		else:
+			var t1 := (-half[axis] - oi) / di
+			var t2 := (half[axis] - oi) / di
+			if t1 > t2:
+				var tmp := t1
+				t1 = t2
+				t2 = tmp
+			tmin = maxf(tmin, t1)
+			tmax = minf(tmax, t2)
+			if tmin > tmax:
+				return -1.0
+	if tmin <= 0.02 or tmin > max_dist:
+		return -1.0
+	return tmin
+
+
+## v1.2.2: Tab 조준 정보 — 출구 상태·잠금·필요 몸집 범위.
+func get_inspect_info() -> Dictionary:
+	return {
+		"info_type": "exit",
+		"id": name,
+		"name": "중앙 통제 코어" if is_ending_core else "출구",
+		"locked": locked,
+		"min_scale": min_scale,
+		"max_scale": max_scale,
+		"is_ending_core": is_ending_core,
+		"status": ("잠김" if locked else "열림"),
+	}

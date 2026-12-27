@@ -38,7 +38,7 @@ const ACTION_LABELS := {
 	"portal_recall": "포탈 회수 스킬 (Q)",
 	"crouch": "앉기/웅크리기 (C)",
 	"sprint": "달리기 (Shift)",
-	"inspect": "기물 정보·비율 (Tab)",
+	"inspect": "조준 정보 — 기물·포탈 (Tab)",
 	"skill_tree": "스킬 트리 (X)",
 	"reset": "스테이지 리셋 (R)",
 	"pause": "일시정지 (Esc)",
