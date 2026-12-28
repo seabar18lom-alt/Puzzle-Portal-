@@ -1295,6 +1295,8 @@ func _probe_body(body: Node3D) -> Dictionary:
 		"held": bool(state.get("held", false)),
 		"radius": radius,
 		"contact": radius + APERTURE_CONTACT_MARGIN,
+		# v1.5.0: 현재 자세 높이 배율 (선 1.0 · 앉음 0.58) — 포탈 높이와 비교해 진입 허용
+		"stance_height_mult": float(state.get("stance_height_mult", 1.0)),
 	}
 
 
@@ -1326,7 +1328,8 @@ func _should_open_aperture(body: Node3D, probe: Dictionary, dim: Vector2, nrm: V
 	var id := body.get_instance_id()
 	if _exit_locked.has(id) or _cooldowns.has(id):
 		return false
-	if not PortalMathRef.can_entity_fit_portal(float(probe["scale"]), portal_scale):
+	# v1.5.0: 선 자세/앉은 자세의 현재 키로 포탈 높이와 비교한다
+	if not PortalMathRef.can_entity_fit_portal(float(probe["scale"]), portal_scale, PortalMathRef.PORTAL_FIT_TOLERANCE, float(probe.get("stance_height_mult", 1.0))):
 		return false
 	if not _lateral_overlap(probe, dim, nrm):
 		return false
@@ -1364,6 +1367,7 @@ func _check_and_teleport(body: Node3D) -> bool:
 	var body_pos: Vector3 = state.get("position", body.global_position)
 	var entity_scale: float = float(state.get("scale", 1.0))
 	var body_height: float = float(state.get("height", 1.8 * entity_scale))
+	var stance_mult: float = float(state.get("stance_height_mult", 1.0))
 
 	var nrm := global_transform.basis.z.normalized()
 	var local := global_transform.basis.transposed() * (body_pos - global_position)
@@ -1385,7 +1389,7 @@ func _check_and_teleport(body: Node3D) -> bool:
 	if p > thick_tol or p < -0.95:
 		return false
 
-	if not PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale):
+	if not PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale, PortalMathRef.PORTAL_FIT_TOLERANCE, stance_mult):
 		emit_signal("body_blocked_too_large", body, entity_scale, portal_scale)
 		register_teleport_cooldown(body, 0.35)
 		return false
@@ -1409,7 +1413,8 @@ func teleport_body_now(body: Node3D) -> bool:
 		return false
 	var state: Dictionary = body.get_portal_state()
 	var entity_scale: float = float(state.get("scale", 1.0))
-	if not PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale):
+	var stance_mult_tp: float = float(state.get("stance_height_mult", 1.0))
+	if not PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale, PortalMathRef.PORTAL_FIT_TOLERANCE, stance_mult_tp):
 		emit_signal("body_blocked_too_large", body, entity_scale, portal_scale)
 		return false
 

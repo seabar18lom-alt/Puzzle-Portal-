@@ -25,6 +25,9 @@ const MAX_RECURSION_DEPTH := 1
 const BUMP_MAX_ITERATIONS := 6
 const BUMP_EDGE_MARGIN := 0.04
 const BUMP_PORTAL_GAP := 0.06
+## v1.5.0: 진입 허용 = 포탈 높이(portal_scale) ≥ 지금 자세의 키(entity_scale × stance_height_mult).
+## 1.22는 기존 포탈/플레이어 높이 비(2.25 / 1.80 = 1.25)에 대한 미세 허용오차다.
+const PORTAL_FIT_TOLERANCE := 1.22
 
 ## 포탈 로컬 공간 180도 Y축 회전 행렬 (거울 반전 없는 연속 공간 변환, det = +1)
 const FLIP_Y := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, -1.0))
@@ -80,8 +83,11 @@ static func apply_scale_ratio(current_scale: float, entry_portal_scale: float, e
 	return clampf(current_scale * ratio, MIN_ENTITY_SCALE, MAX_ENTITY_SCALE)
 
 
-static func can_entity_fit_portal(entity_scale: float, portal_scale: float, tolerance := 1.22) -> bool:
-	return entity_scale <= portal_scale * tolerance
+## v1.5.0: 포탈 높이 ≥ 지금 자세의 키 (선 자세 1.0 · 앉은 자세 0.58).
+## 앉으면 기준 키가 낮아져 서 있는 키보다 작은 포탈에 들어갈 수 있고,
+## 앉은 키보다도 작은 포탈은 앉아 있어도 거절된다(무조건 완화 아님).
+static func can_entity_fit_portal(entity_scale: float, portal_scale: float, tolerance := PORTAL_FIT_TOLERANCE, stance_height_mult := 1.0) -> bool:
+	return entity_scale * maxf(stance_height_mult, 0.05) <= portal_scale * tolerance
 
 
 ## 무게 불변 규칙(v1.1.1): 포탈로 크기가 변해도 질량(kg)은 변하지 않는다.

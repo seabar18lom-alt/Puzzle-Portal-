@@ -27,6 +27,11 @@ signal redo_requested()
 signal clear_confirmed()
 signal place_requested()
 signal delete_requested()
+## v1.5.0: 터치 설치/삭제 버튼을 누르고 있는 동안 조준을 옮기면 여러 칸 이어 쌓기/지우기
+signal place_drag_started()
+signal place_drag_ended()
+signal delete_drag_started()
+signal delete_drag_ended()
 signal select_aimed_requested()
 signal property_apply_requested(uid: String, patch: Dictionary)
 signal property_delete_requested(uid: String)
@@ -244,7 +249,7 @@ func _build_crosshair_and_status() -> void:
 	add_child(_status_label)
 
 	_controls_hint = Label.new()
-	_controls_hint.text = "WASD 비행 · Space 상승 · Shift/Ctrl 하강 · 좌클릭 설치 · 우클릭 삭제 · 1~9/0·휠 팔레트 · G 스냅 · R 회전 · E 속성 · B 프리셋 · Ctrl+Z/Y 취소/복구 · P 테스트 · Alt 커서"
+	_controls_hint.text = "WASD 비행 · Space/Shift 높낮이 · 좌클릭 설치(누른 채 드래그: 여러 칸 쌓기) · 우클릭 삭제(드래그: 여러 칸 지우기) · 1~9/0·휠 팔레트 · G 스냅 · R 회전 · E 속성 · B 프리셋 · Ctrl+Z/Y · P 테스트 · Alt 커서"
 	_controls_hint.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_controls_hint.offset_top = -24
 	_controls_hint.offset_bottom = -4
@@ -890,10 +895,14 @@ func _build_touch_overlay() -> void:
 	cluster.add_child(btn_dn)
 
 	var btn_place := _touch_btn("설치", Rect2(10, 74, 86, 58), UiThemeRef.MINT)
+	btn_place.button_down.connect(func(): emit_signal("place_drag_started"))
+	btn_place.button_up.connect(func(): emit_signal("place_drag_ended"))
 	btn_place.pressed.connect(func(): emit_signal("place_requested"))
 	cluster.add_child(btn_place)
 
 	var btn_del := _touch_btn("삭제", Rect2(104, 74, 86, 58), UiThemeRef.RED)
+	btn_del.button_down.connect(func(): emit_signal("delete_drag_started"))
+	btn_del.button_up.connect(func(): emit_signal("delete_drag_ended"))
 	btn_del.pressed.connect(func(): emit_signal("delete_requested"))
 	cluster.add_child(btn_del)
 
@@ -949,13 +958,27 @@ func set_active_palette(idx: int) -> void:
 
 func update_doc_header(doc: Dictionary, val_report: Dictionary) -> void:
 	_title_label.text = "창작모드 · %s (%d개 오브젝트)" % [str(doc.get("title", "창작 룸")), (doc.get("items", []) as Array).size()]
-	if bool(val_report.get("ok", false)):
-		_validation_label.text = "✓ 테스트/저장 가능 (스폰 1 · 출구 1 확인)"
-		_validation_label.add_theme_color_override("font_color", UiThemeRef.MINT)
-	else:
+	if not bool(val_report.get("ok", false)):
 		var errs: Array = val_report.get("errors", [])
 		_validation_label.text = "⚠ " + (str(errs[0]) if not errs.is_empty() else "검증 필요")
 		_validation_label.add_theme_color_override("font_color", UiThemeRef.RED)
+		return
+	# v1.5.0: 스폰·출구 미배치는 오류가 아니라 안내(경고) — 저장·테스트는 가능
+	var warns: Array = val_report.get("warnings", [])
+	if not warns.is_empty():
+		var parts: Array[String] = []
+		for w in warns:
+			if str(w).find("출구 미배치") >= 0:
+				parts.append("출구 미배치 — 클리어 판정 없음")
+			elif str(w).find("스폰 미배치") >= 0:
+				parts.append("스폰 미배치 — 기본 시작 위치 사용")
+		if parts.is_empty():
+			parts.append(str(warns[0]))
+		_validation_label.text = "⚠ " + " · ".join(parts) + " (팔레트 [핵심])"
+		_validation_label.add_theme_color_override("font_color", Color("#ffd166"))
+	else:
+		_validation_label.text = "✓ 테스트/저장 가능 (스폰 1 · 출구 1 확인)"
+		_validation_label.add_theme_color_override("font_color", UiThemeRef.MINT)
 
 
 func update_snap_label(snap_v: float) -> void:

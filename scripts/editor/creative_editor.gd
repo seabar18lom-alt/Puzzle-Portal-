@@ -5,6 +5,8 @@ extends Node3D
 ## - 그리드 스냅(1.0m / 0.5m 토글) 프리뷰 고스트 블록
 ## - 좌클릭 설치 / 우클릭 삭제 / 휠·숫자키(1~9, 0) 팔레트 선택
 ## - Undo / Redo (Ctrl+Z / Ctrl+Y) · 선택 오브젝트 속성 편집 · 전체 초기화
+## - v1.5.0: 1m 블록 도구(grid_block)는 조준면에 1m 정사각으로 딱 붙어 쌓인다 (마인크래프트식).
+##   같은 칸 중복 설치 금지 · 좌클릭 드래그로 여러 칸 이어 쌓기 · 우클릭 드래그로 여러 칸 지우기(한 스트로크 = Undo 1스텝)
 
 const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
 const ChamberBuilderRef = preload("res://scripts/levels/chamber_builder.gd")
@@ -55,6 +57,15 @@ var _last_ghost_normal: Vector3 = Vector3(0.0, 0.0, 1.0)
 ## v1.4.0: 고정 포탈 고스트가 향하는 해석된 세로 법선 (바닥·천장 조준이어도 항상 수평 법선)
 var _last_ghost_portal_normal: Vector3 = Vector3(0.0, 0.0, 1.0)
 var _last_aimed_uid: String = ""
+## v1.5.0: 1m 블록 고스트가 이미 다른 구조물과 겹치는 칸인지 (빨간 고스트)
+var _last_ghost_occupied: bool = false
+## v1.5.0: 드래그 스트로크 (누른 채 조준을 옮기면 여러 칸 설치/삭제, Undo 1스텝으로 묶음)
+var _drag_active: bool = false
+var _drag_button: int = MOUSE_BUTTON_LEFT
+var _drag_track_mouse: bool = true
+var _drag_undo_pushed: bool = false
+var _drag_last_key: String = ""
+var _drag_aim_dirty: bool = false
 
 
 func _ready() -> void:
@@ -108,6 +119,7 @@ func exit_editor() -> void:
 	active = false
 	virtual_move = Vector2.ZERO
 	virtual_vertical = 0.0
+	end_drag_stroke()
 	if ghost_mesh != null:
 		ghost_mesh.visible = false
 
@@ -214,6 +226,7 @@ func apply_look_delta(dx: float, dy: float, is_touch := false) -> void:
 	var y_sign := 1.0 if invert_y else -1.0
 	pitch = clampf(pitch + dy * sens * mult * y_sign, deg_to_rad(-86.0), deg_to_rad(86.0))
 	_apply_camera_rotation()
+	_drag_aim_dirty = true
 
 
 func _apply_camera_rotation() -> void:
@@ -227,6 +240,17 @@ func _physics_process(delta: float) -> void:
 	if not ui_modal_open:
 		_process_flight(delta)
 	_update_ghost_and_aim()
+	if _drag_active:
+		if ui_modal_open:
+			end_drag_stroke()
+		elif _drag_track_mouse:
+			if Input.is_mouse_button_pressed(_drag_button):
+				drag_step()
+			else:
+				end_drag_stroke()
+		else:
+			# 터치 버튼(홀드) — 손을 떼면 버튼 button_up 신호가 end_drag_stroke()를 부른다
+			drag_step()
 
 
 func _process_flight(delta: float) -> void:
@@ -279,9 +303,25 @@ func _update_ghost_and_aim() -> void:
 	var entry := current_palette_entry()
 	var role := str(entry.get("role", ""))
 	var def_sz: Vector3 = entry.get("default_size", Vector3.ONE)
+	var is_grid_block := bool(entry.get("grid_block", false))
 	var hit := cast_editor_ray(RAY_DIST, 1 | 4 | 8)
 	_last_aimed_uid = ""
-	if not hit.is_empty():
+	_last_ghost_occupied = false
+	if is_grid_block:
+		# v1.5.0: 1m 블록은 조준한 면에 1m 정사각으로 딱 붙는 격자 칸에 놓는다.
+		if not hit.is_empty():
+			var gcol: Object = hit.get("collider", null)
+			if gcol is Node:
+				_last_aimed_uid = _extract_editor_uid(gcol as Node)
+			var gnrm: Vector3 = (hit.get("normal", Vector3.UP) as Vector3).normalized()
+			_last_ghost_normal = gnrm
+			_last_ghost_pos = SerializerRef.grid_cell_center_for_face(hit["position"], gnrm)
+		else:
+			var gfwd := -camera.global_transform.basis.z
+			_last_ghost_normal = Vector3(0.0, 0.0, 1.0)
+			_last_ghost_pos = SerializerRef.grid_cell_center_for_point(camera.global_position + gfwd * PLACE_AIR_DIST)
+		_last_ghost_occupied = SerializerRef.is_grid_cell_occupied(stage_doc, _last_ghost_pos)
+	elif not hit.is_empty():
 		var col: Object = hit.get("collider", null)
 		if col is Node:
 			_last_aimed_uid = _extract_editor_uid(col as Node)
@@ -311,6 +351,15 @@ func _update_ghost_and_aim() -> void:
 	else:
 		_last_ghost_portal_normal = Vector3(0.0, 0.0, 1.0)
 
+	# v1.5.0: 1m 블록 고스트는 놓을 수 있으면 도구 색, 이미 겹친 칸이면 빨간색
+	if ghost_mat != null:
+		if is_grid_block and _last_ghost_occupied:
+			ghost_mat.albedo_color = Color(1.0, 0.25, 0.22, 0.36)
+			ghost_mat.emission = Color("#ff4d4d")
+		else:
+			var gcol_t: Color = entry.get("color", Color("#3ec8ff"))
+			ghost_mat.albedo_color = Color(gcol_t.r, gcol_t.g, gcol_t.b, 0.40)
+			ghost_mat.emission = gcol_t
 	ghost_mesh.global_position = _last_ghost_pos
 	ghost_mesh.rotation_degrees = Vector3(0.0, ghost_yaw, 0.0)
 	ghost_mesh.visible = active and not ui_modal_open
@@ -369,9 +418,15 @@ func place_item(item_type := "", pos_override: Variant = null, overrides: Dictio
 		return {}
 	var meta := SerializerRef.palette_entry(t)
 	var role := str(meta.get("role", ""))
+	var is_grid_block := bool(meta.get("grid_block", false))
 
-	_push_undo()
 	var p: Vector3 = pos_override if (pos_override is Vector3) else _last_ghost_pos
+	# v1.5.0: 1m 블록은 조준면에 붙은 격자 칸에만 — 이미 다른 구조물이 겹치는 칸이면 거절
+	if is_grid_block and SerializerRef.is_grid_cell_occupied(stage_doc, p):
+		emit_signal("status_message", "이 칸에는 이미 블록이나 구조물이 있습니다")
+		return {}
+
+	_push_undo_for_change()
 	var ov := overrides.duplicate(true)
 	if not ov.has("uid"):
 		ov["uid"] = _next_uid(t)
@@ -564,7 +619,7 @@ func delete_item(uid: String) -> bool:
 			break
 	if found < 0:
 		return false
-	_push_undo()
+	_push_undo_for_change()
 	items.remove_at(found)
 	stage_doc["items"] = items
 	if selected_uid == uid:
@@ -645,6 +700,75 @@ func _push_undo() -> void:
 	if _undo_stack.size() > MAX_HISTORY:
 		_undo_stack.pop_front()
 	_redo_stack.clear()
+
+
+## v1.5.0: 드래그 스트로크 동안에는 첫 변경에만 Undo 스냅샷을 쌓는다 (스트로크 전체 = Undo 1스텝).
+func _push_undo_for_change() -> void:
+	if _drag_active:
+		if not _drag_undo_pushed:
+			_push_undo()
+			_drag_undo_pushed = true
+	else:
+		_push_undo()
+
+
+## v1.5.0: 드래그 스트로크 시작 — 보통 게임 입력은 button_down 직후에 begin + 첫 설치/삭제를 호출한다.
+## track_mouse=true면 _physics_process가 마우스 버튼 유지/해제를 보고 자동으로 drag_step/end를 처리한다.
+func begin_drag_stroke(button: int = MOUSE_BUTTON_LEFT, track_mouse: bool = true) -> void:
+	_drag_active = true
+	_drag_button = button
+	_drag_track_mouse = track_mouse
+	_drag_undo_pushed = false
+	_drag_aim_dirty = false
+	_drag_last_key = _drag_key_for(button)
+
+
+func end_drag_stroke() -> void:
+	if not _drag_active:
+		return
+	_drag_active = false
+	_drag_undo_pushed = false
+	_drag_last_key = ""
+	_drag_aim_dirty = false
+
+
+func is_drag_active() -> bool:
+	return _drag_active
+
+
+func _drag_key_for(button: int) -> String:
+	if button == MOUSE_BUTTON_RIGHT:
+		return _last_aimed_uid
+	var p := _last_ghost_pos
+	return "%.2f,%.2f,%.2f" % [p.x, p.y, p.z]
+
+
+## v1.5.0: 누른 채 조준을 옮겼을 때 한 번 호출 — 좌: 1m 블록을 옆 칸에 이어 쌓기, 우: 조준한 블록 지우기.
+func drag_step() -> void:
+	if not _drag_active:
+		return
+	if _drag_button == MOUSE_BUTTON_RIGHT:
+		# 우클릭: 조준이 실제로 움직였을 때만 다음 블록을 지운다(한 번 클릭에 뒤쪽 블록까지 연쇄 삭제 방지)
+		if not _drag_aim_dirty:
+			return
+		if _last_aimed_uid.is_empty() or _last_aimed_uid == _drag_last_key:
+			return
+		_drag_aim_dirty = false
+		_drag_last_key = _last_aimed_uid
+		delete_item(_last_aimed_uid)
+		return
+	# 좌클릭: 1m 블록(grid_block) 도구일 때만 칸이 바뀔 때마다 이어 쌓기
+	var entry := current_palette_entry()
+	if not bool(entry.get("grid_block", false)):
+		return
+	var key := _drag_key_for(MOUSE_BUTTON_LEFT)
+	if key == _drag_last_key:
+		return
+	_drag_last_key = key
+	_drag_aim_dirty = false
+	if SerializerRef.is_grid_cell_occupied(stage_doc, _last_ghost_pos):
+		return
+	place_item()
 
 
 func can_undo() -> bool:

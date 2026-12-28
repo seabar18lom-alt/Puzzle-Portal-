@@ -46,6 +46,9 @@ class CrosshairDraw:
 	var charge_valid: bool = true
 	var pulse_alpha: float = 0.0
 	var scale_flash: float = 0.0
+	## v1.5.0: 홀드 충전식 투척 게이지 (작은 호)
+	var throw_charging: bool = false
+	var throw_charge: float = 0.0
 
 	func _draw() -> void:
 		var c := size * 0.5
@@ -110,6 +113,15 @@ class CrosshairDraw:
 			draw_circle(c + Vector2(cos(ha), sin(ha)) * 30.0, 3.4, Color(1, 1, 1, 0.98))
 			if ch >= 0.99:
 				draw_arc(c, 36.0, 0.0, TAU, 40, Color(ring_col2.r, ring_col2.g, ring_col2.b, 0.55), 1.8)
+
+		# v1.5.0: 홀드 충전식 투척 게이지 — 크로스헤어 오른쪽 아래 90° 호 (충전 중에만 표시)
+		if throw_charging:
+			var tc := clampf(throw_charge, 0.0, 1.0)
+			var tc_col := UiThemeRef.MINT if tc >= 0.99 else Color(1.0, 0.82, 0.40, 0.95)
+			var a0 := PI * 0.25
+			var sweep := PI * 0.5
+			draw_arc(c, 23.0, a0, a0 + sweep, 24, Color(1.0, 1.0, 1.0, 0.14), 3.2)
+			draw_arc(c, 23.0, a0, a0 + sweep * tc, 24, tc_col, 3.2)
 
 		# 발사 플래시
 		if flash_alpha > 0.01:
@@ -646,7 +658,7 @@ func _build_ui() -> void:
 
 	# ── 하단 PC 조작 바 ──────────────────────────────────────────
 	controls_bar = _make_label(
-		"WASD 이동 · Shift 달리기 · C 앉기 · E 포탈 설치 · Q 회수 · F 집기/던지기 · Tab 조준정보 · X 스킬트리 · 1~9 퀵슬롯 · F1 개발자 · F3 디버그",
+		"WASD 이동 · Shift 달리기 · C 앉기(작은 포탈 통과) · E 포탈 설치 · Q 회수 · F 집기/놓기 · 좌클릭: 포탈/던지기(길게 누르면 강하게) · Tab 조준정보 · X 스킬트리 · 1~9 퀵슬롯 · F1 개발자 · F3 디버그",
 		UiThemeRef.DIM,
 		11,
 		false
@@ -1066,6 +1078,22 @@ func show_skill_unlock(skill_id: String) -> void:
 	_unlock_t = 0.0001
 	if screen_fx != null:
 		screen_fx.play_unlock()
+
+
+## v1.5.0: 홀드 충전 투척 표시 — 크로스헤어 작은 호 + 아래 짧은 문구(과하지 않게).
+func set_throw_charge(active: bool, ratio: float, mult := 1.0) -> void:
+	var r := clampf(ratio, 0.0, 1.0)
+	if crosshair.throw_charging != active or absf(crosshair.throw_charge - r) > 0.004:
+		crosshair.throw_charging = active
+		crosshair.throw_charge = r
+		crosshair.queue_redraw()
+	if crosshair.charge_active:
+		return
+	if active:
+		charge_label.text = "던지기 충전 %.0f%% · 속도 ×%.2f%s" % [r * 100.0, mult, (" · 최대" if r >= 0.99 else "")]
+		charge_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.5))
+	elif charge_label.text.begins_with("던지기 충전"):
+		charge_label.text = ""
 
 
 func update_placement_hud(active: bool, color_name: String, p_scale: float, valid: bool, reason: String, charge_pct := 1.0) -> void:

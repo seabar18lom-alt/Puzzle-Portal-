@@ -8,6 +8,12 @@ extends RefCounted
 ## 같은 role을 쓰는 변형 도구(중량 큐브·유지형 압력판 등)가 추가돼도
 ## 검증·변환·배치 코드가 role 하나만 보도록 정리했다.
 ## 또한 고정 포탈은 항상 세워서 배치한다(resolve_fixed_portal_normal 단일 규칙).
+##
+## v1.5.0: 기본 스타터를 "빈 블록 초원"으로 단순화 — 포탈 가능한 1m 타일 바닥 1개만 두고
+## 포탈 패널·스폰 포인트·출구 게이트는 기본 배치하지 않는다(필요할 때 팔레트에서 추가).
+## 1m 블록(wall_block = 포탈 가능 타일, carbon_block = 검은 카본 포탈 불가)은 grid_block 도구로
+## 조준한 면에 1m 정사각으로 붙어 쌓인다(grid_cell_center_for_face).
+## 스폰·출구 미배치는 검증 오류가 아닌 경고(warnings)로 두어 저장·테스트를 막지 않는다.
 
 const SCHEMA_VERSION := 1
 const MAX_COORD := 120.0
@@ -20,6 +26,10 @@ const MAX_PORTAL_SCALE := 2.0
 const MAX_MASS := 10000.0
 const EXIT_UNLIMITED_MAX := 99.0
 const PORTAL_UPRIGHT_NORMAL_Y := 0.85
+## v1.5.0: 1m 블록 쌓기 격자 — 칸 경계는 정수 좌표, 칸 중심은 0.5, 1.5, 2.5 …
+const GRID_BLOCK_SIZE := 1.0
+const DEFAULT_SPAWN_POS := Vector3(0.0, 0.05, 5.0)
+const DEFAULT_FLOOR_SIZE := Vector3(24.0, 1.0, 24.0)
 
 ## 카테고리 표시 순서 (핫바 카테고리 탭 · 프리셋/문서 순서)
 const CATEGORY_ORDER: Array[String] = ["구조", "핵심", "기믹", "포탈"]
@@ -35,16 +45,31 @@ const PALETTE: Array[Dictionary] = [
 	# ── 구조 (6) ──────────────────────────────────────────────
 	{
 		"type": "wall_block",
-		"label": "일반 블록 (포탈 불가)",
-		"short": "블록",
+		"label": "포탈 가능 블록 (1m 타일)",
+		"short": "타일블록",
+		"category": "구조",
+		"role": "block",
+		"default_size": Vector3(1.0, 1.0, 1.0),
+		"portalable": true,
+		"kind": "wall",
+		"color": Color("#d8e6f8"),
+		"grid_block": true,
+		"defaults": {},
+		"desc": "1m 타일 블록 — 조준한 면에 1m 정사각으로 딱 붙어 쌓이고 포탈을 설치할 수 있음 (기본 도구)",
+	},
+	{
+		"type": "carbon_block",
+		"label": "검은 카본 블록 (1m · 포탈 불가)",
+		"short": "카본블록",
 		"category": "구조",
 		"role": "block",
 		"default_size": Vector3(1.0, 1.0, 1.0),
 		"portalable": false,
 		"kind": "wall",
-		"color": Color("#6e7c94"),
+		"color": Color("#384354"),
+		"grid_block": true,
 		"defaults": {},
-		"desc": "검은 카본 표면 — 포탈을 설치할 수 없는 구조 블록",
+		"desc": "1m 검은 카본 블록 — 포탈을 설치할 수 없는 구조 블록",
 	},
 	{
 		"type": "portal_panel",
@@ -311,6 +336,54 @@ static func is_single_instance_role(role: String) -> bool:
 	return role == "spawn" or role == "exit"
 
 
+## v1.5.0: 1m 단위로 면에 맞춰 쌓는 grid_block 도구인지 (wall_block · carbon_block)
+static func is_grid_block_type(item_type: String) -> bool:
+	return bool(palette_entry(item_type).get("grid_block", false))
+
+
+## 조준면의 한 점(hit_pos)과 표면 법선(normal) → 그 면에 딱 붙는 1m 칸의 중심 좌표.
+## (바닥 윗면 y=0 을 조준하면 y=0.5, 벽 옆면 x=1.0 을 조준하면 x=1.5 — 정수 경계 격자에 정렬)
+static func grid_cell_center_for_face(hit_pos: Vector3, normal: Vector3, cell_size := GRID_BLOCK_SIZE) -> Vector3:
+	var n := normal
+	if n.length_squared() < 0.0001:
+		n = Vector3.UP
+	n = n.normalized()
+	var cs := maxf(cell_size, 0.01)
+	return grid_cell_center_for_point(hit_pos + n * (cs * 0.5), cs)
+
+
+## 임의의 월드 좌표가 속한 1m 칸의 중심 (칸 경계는 정수, 중심은 k + 0.5)
+static func grid_cell_center_for_point(point: Vector3, cell_size := GRID_BLOCK_SIZE) -> Vector3:
+	var cs := maxf(cell_size, 0.01)
+	return Vector3(
+		floorf(point.x / cs) * cs + cs * 0.5,
+		floorf(point.y / cs) * cs + cs * 0.5,
+		floorf(point.z / cs) * cs + cs * 0.5
+	)
+
+
+## 그 1m 칸에 기존 구조 블록(role=block)이 겹쳐 있는지 — 겹치면 같은 칸에 중복 설치하지 않는다.
+static func is_grid_cell_occupied(doc: Dictionary, cell_center: Vector3, cell_size := GRID_BLOCK_SIZE) -> bool:
+	var half := maxf(cell_size, 0.01) * 0.5 - 0.01
+	for it_v in doc.get("items", []):
+		if not (it_v is Dictionary):
+			continue
+		var it: Dictionary = it_v
+		if palette_role(str(it.get("type", ""))) != "block":
+			continue
+		var p := arr_to_vec3(it.get("pos", [0, 0, 0]))
+		var sz := arr_to_vec3(it.get("size", [1, 1, 1]))
+		var rot := deg_to_rad(float(it.get("rot_y", 0.0)))
+		var ext := Vector3(
+			absf(cos(rot)) * sz.x + absf(sin(rot)) * sz.z,
+			sz.y,
+			absf(sin(rot)) * sz.x + absf(cos(rot)) * sz.z
+		) * 0.5
+		if absf(cell_center.x - p.x) < half + ext.x and absf(cell_center.y - p.y) < half + ext.y and absf(cell_center.z - p.z) < half + ext.z:
+			return true
+	return false
+
+
 ## v1.4.0: 고정 포탈은 항상 세워서 배치한다.
 ## - 벽 표면 법선(|y| ≤ 0.85)은 그대로 사용 (벽을 조준하면 벽 법선)
 ## - 바닥·천장 법선(|y| > 0.85)은 누운 포탈이 되지 않도록 rot_y 기준의 수직 벽 방향으로 스냅
@@ -331,41 +404,24 @@ static func yaw_for_portal_normal(nrm: Vector3) -> float:
 	return fposmod(rad_to_deg(atan2(n.x, n.z)), 360.0)
 
 
+## v1.5.0: 기본 스타터 = 포탈 가능한 1m 타일 블록 초원(바닥 1개)만.
+## 포탈 패널 2장·스폰 포인트·출구 게이트는 기본 배치하지 않는다.
+## 필요할 때 팔레트 [핵심]에서 스폰/출구를 추가하고, 추가한 것은 자유롭게 삭제·이동할 수 있다.
 static func make_default_stage(title := "새 창작 테스트룸", stage_id := "custom_new") -> Dictionary:
 	var items: Array = []
-	# 기본 넓은 바닥 슬래브 (16 x 1 x 16)
+	# 기본 초원 바닥: 포탈 가능한 밝은 타일 표면 (24 x 1 x 24 — room_bounds와 동일)
 	items.append(make_item("wall_block", Vector3(0.0, -0.5, 0.0), {
 		"uid": "item_floor_base",
-		"size": Vector3(16.0, 1.0, 16.0),
+		"size": DEFAULT_FLOOR_SIZE,
 		"kind": "floor",
-		"portalable": false,
-	}))
-	# 기본 포탈 패널 2개 (좌/우)
-	items.append(make_item("portal_panel", Vector3(-7.5, 2.5, 0.0), {
-		"uid": "item_panel_l",
-		"rot_y": 90.0,
-		"size": Vector3(4.0, 5.0, 0.5),
-	}))
-	items.append(make_item("portal_panel", Vector3(7.5, 2.5, 0.0), {
-		"uid": "item_panel_r",
-		"rot_y": -90.0,
-		"size": Vector3(4.0, 5.0, 0.5),
-	}))
-	# 필수 스폰 1개
-	items.append(make_item("spawn_point", Vector3(0.0, 0.05, 5.0), {
-		"uid": "item_spawn",
-		"rot_y": 0.0,
-	}))
-	# 필수 출구 1개
-	items.append(make_item("exit_gate", Vector3(0.0, 0.05, -5.0), {
-		"uid": "item_exit",
+		"portalable": true,
 	}))
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"id": stage_id,
 		"title": title,
 		"theme": "사용자 창작 테스트룸",
-		"hint": "창작모드에서 배치한 포탈과 기믹을 활용해 출구로 이동하세요.",
+		"hint": "빈 블록 초원 — 1m 블록을 쌓아 스테이지를 만들고, 팔레트 [핵심]에서 출구를 배치하면 클리어 판정이 생깁니다.",
 		"author": "창작자",
 		"room_bounds": [24.0, 14.0, 24.0],
 		"start_scale": 1.0,
@@ -415,10 +471,12 @@ static func make_item(item_type: String, pos: Vector3, overrides: Dictionary = {
 	return item
 
 
+## v1.5.0: 반환값 {"ok", "errors", "warnings"} — 스폰·출구 미배치는 오류가 아니라 warnings(안내).
 static func validate_stage_dict(doc: Variant) -> Dictionary:
 	var errors: Array[String] = []
+	var warnings: Array[String] = []
 	if not (doc is Dictionary):
-		return {"ok": false, "errors": ["루트 JSON은 객체(Dictionary)여야 합니다."]}
+		return {"ok": false, "errors": ["루트 JSON은 객체(Dictionary)여야 합니다."], "warnings": warnings}
 
 	var d: Dictionary = doc
 	var ver_v: Variant = d.get("schema_version", null)
@@ -436,7 +494,7 @@ static func validate_stage_dict(doc: Variant) -> Dictionary:
 	var items_v: Variant = d.get("items", null)
 	if not (items_v is Array):
 		errors.append("items 배열이 누락되었습니다.")
-		return {"ok": false, "errors": errors}
+		return {"ok": false, "errors": errors, "warnings": warnings}
 
 	var items: Array = items_v
 	var spawn_count := 0
@@ -513,16 +571,16 @@ static func validate_stage_dict(doc: Variant) -> Dictionary:
 					errors.append("items[%d]: 고정 포탈 크기 배율 범위 초과 (0.5~2.0)" % i)
 
 	if spawn_count < 1:
-		errors.append("필수 스폰 포인트(spawn_point)가 1개 이상 필요합니다.")
+		warnings.append("스폰 미배치 — 기본 시작 위치로 플레이합니다 (팔레트 [핵심]의 스폰 포인트로 지정)")
 	elif spawn_count > 1:
 		errors.append("스폰 포인트(spawn_point)는 1개만 배치할 수 있습니다.")
 
 	if exit_count < 1:
-		errors.append("필수 출구 게이트(exit_gate)가 1개 이상 필요합니다.")
+		warnings.append("출구 미배치 — 클리어 판정이 없습니다 (팔레트 [핵심]의 출구 게이트를 배치하세요)")
 	elif exit_count > 1:
 		errors.append("출구 게이트(exit_gate)는 1개만 배치할 수 있습니다.")
 
-	return {"ok": errors.is_empty(), "errors": errors}
+	return {"ok": errors.is_empty(), "errors": errors, "warnings": warnings}
 
 
 static func serialize_json(doc: Dictionary) -> String:
@@ -543,8 +601,8 @@ static func parse_and_validate_json(json_text: String) -> Dictionary:
 	var parsed: Variant = parser.data
 	var check := validate_stage_dict(parsed)
 	if not bool(check["ok"]):
-		return {"ok": false, "errors": check["errors"], "doc": {}}
-	return {"ok": true, "errors": [], "doc": normalize_doc(parsed)}
+		return {"ok": false, "errors": check["errors"], "warnings": check.get("warnings", []), "doc": {}}
+	return {"ok": true, "errors": [], "warnings": check.get("warnings", []), "doc": normalize_doc(parsed)}
 
 
 static func normalize_doc(raw: Dictionary) -> Dictionary:
@@ -598,10 +656,12 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 	var plates: Array[Dictionary] = []
 	var gates: Array[Dictionary] = []
 	var fixed_portals: Array[Dictionary] = []
-	var spawn_pos := Vector3(0.0, 0.05, 5.0)
+	var spawn_pos := DEFAULT_SPAWN_POS
 	var spawn_yaw := 0.0
 	var spawn_uid := ""
-	var exit_cfg := {"pos": Vector3(0.0, 0.05, -5.0), "min_scale": 0.0, "max_scale": EXIT_UNLIMITED_MAX, "uid": ""}
+	var has_spawn := false
+	var has_exit := false
+	var exit_cfg := {"pos": Vector3(0.0, 0.05, -5.0), "min_scale": 0.0, "max_scale": EXIT_UNLIMITED_MAX, "uid": "", "has_exit": false}
 
 	var cube_idx := 1
 	var plate_idx := 1
@@ -628,10 +688,12 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 					"kind": str(it.get("kind", "wall")),
 				})
 			"spawn":
+				has_spawn = true
 				spawn_pos = pos
 				spawn_yaw = rot_y
 				spawn_uid = uid
 			"exit":
+				has_exit = true
 				var emin := clampf(float(it.get("min_scale", 0.0)), 0.0, MAX_SCALE)
 				var emax := clampf(float(it.get("max_scale", EXIT_UNLIMITED_MAX)), 0.0, EXIT_UNLIMITED_MAX)
 				if emin > emax:
@@ -642,6 +704,7 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 					"min_scale": emin,
 					"max_scale": emax,
 					"ending": false,
+					"has_exit": true,
 				}
 			"cube":
 				var cid := str(it.get("object_id", "")).strip_edges()
@@ -711,6 +774,8 @@ static func to_chamber_stage_data(doc: Dictionary, source_path := "", source_kin
 		"spawn": spawn_pos,
 		"spawn_yaw": spawn_yaw,
 		"spawn_uid": spawn_uid,
+		"has_spawn": has_spawn,
+		"has_exit": has_exit,
 		"start_scale": float(doc.get("start_scale", 1.0)),
 		"inventory": inv_out,
 		"exit": exit_cfg,

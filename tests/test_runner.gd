@@ -39,7 +39,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.4.0 (스튜디오 모드 — 기믹 라이브러리·프리셋·압력판 무게/고정 포탈 세로 배치 수정) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.5.0 (창작 빈 블록 초원·1m 블록 쌓기/드래그·홀드 충전 투척·앉아서 작은 포탈 통과·큐브 위 이동 수정) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -67,6 +67,7 @@ func _run_all() -> void:
 	await _test_v123_systems()
 	await _test_v130_systems()
 	await _test_v140_studio_presets()
+	await _test_v150_block_stacking_throw_crouch()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -658,14 +659,14 @@ func _test_creative_palette_edit_undo_redo() -> void:
 	ed.enter_editor(false)
 	await process_frame
 
-	check(SerializerRef.PALETTE.size() == 17, "창작모드 팔레트 17종 구성 확인 (구조 6·핵심 2·기믹 8·포탈 1)")
+	check(SerializerRef.PALETTE.size() == 18, "창작모드 팔레트 18종 구성 확인 (구조 7·핵심 2·기믹 8·포탈 1)")
 	check(absf(ed.grid_snap - 1.0) < 0.001, "기본 그리드 스냅 = 1.0m")
 	check(absf(ed.toggle_grid_snap() - 0.5) < 0.001, "그리드 스냅 0.5m 토글")
 	check(ed.snap_vector(Vector3(1.24, 0.76, -2.3)).is_equal_approx(Vector3(1.0, 1.0, -2.5)), "0.5m 그리드 스냅 좌표 계산 정확")
 	ed.toggle_grid_snap()
 	check(absf(ed.rotate_placement(90.0) - 90.0) < 0.01, "배치 회전 90도 적용")
 
-	# 전체 17종 블록·기믹 모두 설치 검증
+	# 전체 18종 블록·기믹 모두 설치 검증
 	var placed_uids := {}
 	for i in SerializerRef.PALETTE.size():
 		var entry := ed.select_palette(i)
@@ -702,7 +703,7 @@ func _test_creative_palette_edit_undo_redo() -> void:
 
 	# 전체 초기화 + Undo 복구 검증
 	ed.clear_all_stage()
-	check((ed.stage_doc["items"] as Array).size() == 5, "전체 초기화 시 기본 템플릿(바닥+패널2+스폰+출구) 복귀")
+	check((ed.stage_doc["items"] as Array).size() == 1 and str((ed.stage_doc["items"] as Array)[0]["uid"]) == "item_floor_base", "v1.5.0: 전체 초기화 시 기본 빈 블록 초원(바닥 1개)으로 복귀")
 	check(ed.undo() and (ed.stage_doc["items"] as Array).size() == count_before_del - 1, "전체 초기화 직후 Undo로 편집 상태 복구")
 
 
@@ -774,7 +775,8 @@ func _test_json_validation_rejections() -> void:
 		if str(it["type"]) != "spawn_point":
 			ns_items.append(it)
 	no_spawn["items"] = ns_items
-	check(not bool(SerializerRef.validate_stage_dict(no_spawn)["ok"]), "스폰 포인트 누락 스테이지 거부")
+	var v_no_spawn := SerializerRef.validate_stage_dict(no_spawn)
+	check(bool(v_no_spawn["ok"]) and "; ".join(v_no_spawn["warnings"]).find("스폰 미배치") >= 0, "v1.5.0: 스폰 누락은 거부 대신 경고(기본 시작 위치 안내)")
 
 	# 출구 누락
 	var no_exit := SerializerRef.make_default_stage("출구 없음")
@@ -783,7 +785,8 @@ func _test_json_validation_rejections() -> void:
 		if str(it["type"]) != "exit_gate":
 			ne_items.append(it)
 	no_exit["items"] = ne_items
-	check(not bool(SerializerRef.validate_stage_dict(no_exit)["ok"]), "출구 게이트 누락 스테이지 거부")
+	var v_no_exit := SerializerRef.validate_stage_dict(no_exit)
+	check(bool(v_no_exit["ok"]) and "; ".join(v_no_exit["warnings"]).find("출구 미배치") >= 0, "v1.5.0: 출구 누락은 거부 대신 경고(출구 미배치·클리어 판정 없음 안내)")
 
 	# 알 수 없는 기믹 타입
 	var bad_type := SerializerRef.make_default_stage("알 수 없는 타입")
@@ -3550,6 +3553,8 @@ func _test_v140_studio_presets() -> void:
 	await process_frame
 
 	# ── 27-3 [예외 3] 출구 최소 배율 > 최대 배율 → 검증 거부, 정상값 복원 ──
+	# v1.5.0: 기본 스타터에 출구가 없으므로 테스트용 출구를 팔레트에서 직접 배치한다
+	ed.place_item("exit_gate", Vector3(0.0, 0.05, -5.0), {"uid": "item_exit"})
 	ed.select_item("item_exit")
 	await process_frame
 	check(ui._prop_role == "exit" and ui._prop_rows["exit_min"].visible and not ui._prop_rows["mass"].visible, "출구 선택 시 최소/최대 배율 행 표시")
@@ -3569,10 +3574,10 @@ func _test_v140_studio_presets() -> void:
 	check(bool(ed.validate_current_doc()["ok"]) and absf(game.chamber.exit_node.max_scale - 9.0) < 0.001, "출구 최대 배율 9.0x로 복원 → 검증 통과 · ExitTrigger.max_scale 반영")
 
 	# ── 27-4 [정상 2] 기믹 라이브러리 17종 · 카테고리 · role 변환 ──
-	check(SerializerRef.PALETTE.size() == 17, "스튜디오 팔레트 17종 (v1.2.3 10종 + 신규 7종)")
+	check(SerializerRef.PALETTE.size() == 18, "스튜디오 팔레트 18종 (v1.4.0 17종 + v1.5.0 1m 카본 블록)")
 	var cats := SerializerRef.palette_categories()
 	check(cats.size() == 4 and str(cats[0]["id"]) == "구조" and str(cats[1]["id"]) == "핵심" and str(cats[2]["id"]) == "기믹" and str(cats[3]["id"]) == "포탈", "팔레트 카테고리 4개 순서 (구조·핵심·기믹·포탈)")
-	check(SerializerRef.palette_entries_in_category("구조").size() == 6 and SerializerRef.palette_entries_in_category("핵심").size() == 2 and SerializerRef.palette_entries_in_category("기믹").size() == 8 and SerializerRef.palette_entries_in_category("포탈").size() == 1, "카테고리별 도구 수 6 / 2 / 8 / 1")
+	check(SerializerRef.palette_entries_in_category("구조").size() == 7 and SerializerRef.palette_entries_in_category("핵심").size() == 2 and SerializerRef.palette_entries_in_category("기믹").size() == 8 and SerializerRef.palette_entries_in_category("포탈").size() == 1, "카테고리별 도구 수 7 / 2 / 8 / 1")
 	ed.select_palette(SerializerRef.palette_index_of_type("heavy_cube"))
 	await process_frame
 	check(ui.active_palette_category == "기믹" and ui.get_hotbar_types().size() == 8, "무거운 큐브 선택 시 핫바가 '기믹' 카테고리(8칸)로 전환")
@@ -3701,7 +3706,7 @@ func _test_v140_studio_presets() -> void:
 	var r_unknown := ed2.stamp_preset("prefab_does_not_exist", Vector3(0.0, 0.0, 0.0), 0.0)
 	check(r_unknown.is_empty() and (ed2.stage_doc["items"] as Array).size() == before_items, "예외: 없는 프리셋 ID → 아무것도 바꾸지 않고 빈 결과")
 	var up_empty := PresetLibraryRef.save_user_prefab_from_doc(SerializerRef.make_default_stage("빈 원본"), "빈 세트", pdir)
-	check(not bool(up_empty["ok"]) and PresetLibraryRef.user_prefabs(pdir).is_empty(), "예외: 스폰·출구·기본 바닥/패널만 있는 스테이지 → 저장 거부(파일 미생성)")
+	check(not bool(up_empty["ok"]) and PresetLibraryRef.user_prefabs(pdir).is_empty(), "예외: 기본 바닥(스카폴드)만 있는 스테이지 → 저장 거부(파일 미생성)")
 	ed2.new_stage("내 세트 원본")
 	await process_frame
 	ed2.stamp_preset("prefab_plate_gate_basic", Vector3(0.0, 0.0, 0.0), 0.0)
@@ -3873,3 +3878,532 @@ func _test_v140_studio_presets() -> void:
 				if absf(bb.y.y) > 0.95:
 					preview_basis_ok = true
 	check(preview_basis_ok, "스튜디오 고정 포탈 미리보기 노드도 세로 basis로 생성 (누운 프레임 미표시)")
+
+# ── 28. v1.5.0 빈 블록 초원 · 1m 블록 쌓기/드래그 · 홀드 충전 투척 · 앉아서 작은 포탈 통과 · 큐브 위 이동 ──
+
+func _make_v150_crouch_stage() -> Dictionary:
+	return {
+		"id": 0,
+		"custom_id": "v150_crouch",
+		"is_custom": true,
+		"source_path": "",
+		"source_kind": "user",
+		"act": 0,
+		"code": "USR",
+		"title": "앉아서 통과 검증",
+		"theme": "",
+		"hint": "",
+		"room_bounds": Vector3(16.0, 8.0, 16.0),
+		"spawn": Vector3(0.0, 0.05, 4.5),
+		"spawn_yaw": 0.0,
+		"spawn_uid": "",
+		"has_spawn": true,
+		"has_exit": true,
+		"start_scale": 1.0,
+		"inventory": [],
+		"exit": {"pos": Vector3(-6.0, 0.05, 6.5), "min_scale": 0.0, "max_scale": 99.0, "uid": "", "has_exit": true, "ending": false},
+		"blocks": [
+			{"uid": "fl", "pos": Vector3(0.0, -0.5, 0.0), "size": Vector3(16.0, 1.0, 16.0), "rot_y": 0.0, "portalable": true, "kind": "floor"},
+			{"uid": "w_front", "pos": Vector3(0.0, 2.5, -5.0), "size": Vector3(8.0, 5.0, 0.5), "rot_y": 0.0, "portalable": true, "kind": "wall"},
+			{"uid": "w_right", "pos": Vector3(6.0, 2.5, 0.0), "size": Vector3(0.5, 5.0, 8.0), "rot_y": 0.0, "portalable": true, "kind": "wall"},
+		],
+		"cubes": [],
+		"plates": [],
+		"gates": [],
+		"fixed_portals": [],
+	}
+
+
+func _make_v150_cube_stage() -> Dictionary:
+	return {
+		"id": 0,
+		"custom_id": "v150_cube_ride",
+		"is_custom": true,
+		"source_path": "",
+		"source_kind": "user",
+		"act": 0,
+		"code": "USR",
+		"title": "큐브 위 이동 검증",
+		"theme": "",
+		"hint": "",
+		"room_bounds": Vector3(20.0, 8.0, 24.0),
+		"spawn": Vector3(0.0, 0.05, 8.0),
+		"spawn_yaw": 0.0,
+		"spawn_uid": "",
+		"has_spawn": true,
+		"has_exit": true,
+		"start_scale": 1.0,
+		"inventory": [],
+		"exit": {"pos": Vector3(-7.0, 0.05, 9.0), "min_scale": 0.0, "max_scale": 99.0, "uid": "", "has_exit": true, "ending": false},
+		"blocks": [
+			{"uid": "fl", "pos": Vector3(0.0, -0.5, 0.0), "size": Vector3(20.0, 1.0, 24.0), "rot_y": 0.0, "portalable": true, "kind": "floor"},
+		],
+		"cubes": [
+			{"uid": "cube_ride", "id": "c1", "pos": Vector3(0.0, 0.5, 4.0), "scale": 1.0, "base_mass": 10.0, "shape": "cube", "origin_kind": "world_prop"},
+		],
+		"plates": [],
+		"gates": [],
+		"fixed_portals": [],
+	}
+
+
+func _test_v150_block_stacking_throw_crouch() -> void:
+	section("28. v1.5.0 빈 블록 초원 · 1m 블록 쌓기/드래그 · 홀드 충전 투척 · 앉아서 작은 포탈 통과 · 큐브 위 이동")
+	# 앞 구역(27절 등)이 root에 남긴 테스트용 chamber·game 노드를 모두 정리해 원점 충돌 간섭을 없앤다
+	_cleanup()
+	await process_frame
+
+	var sp := "user://t_v150_settings.cfg"
+	var rp := "user://t_v150_records.cfg"
+	var udir := "user://t_v150_stages"
+	var pdir := "user://t_v150_prefabs"
+	_fresh_file(sp)
+	_fresh_file(rp)
+	CustomStoreRef.ensure_dir(udir)
+	_clean_dir(udir)
+	PresetLibraryRef.ensure_user_dir(pdir)
+	_clean_dir(pdir)
+
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = sp
+	game.records_path = rp
+	game.user_stages_dir = udir
+	game.user_prefab_dir = pdir
+	_spawn(game)
+	await process_frame
+	game.open_creative_mode(false)
+	await process_frame
+	var ed: CreativeEditor = game.editor
+	var ui: EditorUI = game.editor_ui
+
+	# ── 28-1 [정상 1] 기본 스타터 = 포탈 가능한 1m 타일 블록 초원(바닥 1개)만 — 패널·스폰·출구 기본 없음 ──
+	var d0 := SerializerRef.make_default_stage()
+	var d0_items: Array = d0["items"]
+	check(d0_items.size() == 1, "v1.5.0 기본 스타터 아이템 1개 (포탈 패널·스폰·출구 기본 배치 없음)", "got=%d" % d0_items.size())
+	var fl0: Dictionary = d0_items[0]
+	check(str(fl0["type"]) == "wall_block" and str(fl0["uid"]) == "item_floor_base" and bool(fl0["portalable"]) and str(fl0["kind"]) == "floor", "기본 바닥 = 포탈 가능 타일(wall_block, portalable=true, kind=floor)")
+	check(SerializerRef.arr_to_vec3(fl0["size"]).is_equal_approx(Vector3(24.0, 1.0, 24.0)), "기본 초원 바닥 크기 24×1×24 (room_bounds와 일치)")
+	var basic_extra := false
+	for it in d0_items:
+		var tt := str(it["type"])
+		if tt == "portal_panel" or tt == "no_portal_panel" or tt == "spawn_point" or tt == "exit_gate":
+			basic_extra = true
+	check(not basic_extra, "기본 스타터에 포탈 패널(item_panel_l/r)·스폰·출구 없음")
+	var v0 := SerializerRef.validate_stage_dict(d0)
+	var v0_warn := "; ".join(v0["warnings"])
+	check(bool(v0["ok"]) and v0_warn.find("출구 미배치") >= 0 and v0_warn.find("스폰 미배치") >= 0, "기본 스타터 검증: 오류 없음 + 출구·스폰 미배치 경고(안내)")
+	var sd0 := SerializerRef.to_chamber_stage_data(d0)
+	check(not bool(sd0["has_exit"]) and not bool(sd0["has_spawn"]) and not bool((sd0["exit"] as Dictionary)["has_exit"]), "변환: has_exit=false · has_spawn=false · exit.has_exit=false")
+	check((sd0["spawn"] as Vector3).is_equal_approx(SerializerRef.DEFAULT_SPAWN_POS), "스폰 미배치 시 기본 시작 위치(0, 0.05, 5.0) 사용")
+	# 에디터 기본 상태: 빈 블록 초원만 보이고 기본 선택은 1m 포탈 가능 블록
+	check((ed.stage_doc["items"] as Array).size() == 1, "창작모드 열면 빈 블록 초원만 (오브젝트 1개)")
+	check(str(ed.current_palette_entry()["type"]) == "wall_block" and bool(ed.current_palette_entry()["portalable"]) and SerializerRef.arr_to_vec3(ed.current_palette_entry()["default_size"]).is_equal_approx(Vector3.ONE), "기본 선택 도구 = wall_block 1m · 포탈 가능 타일")
+	var c0: ChamberBuilder = game.chamber
+	check(c0.exit_node == null, "기본 상태 ChamberBuilder: 출구 트리거 없음 (클리어 판정 없음)")
+	var has_spawn_vis := false
+	if c0.spawn_marker != null:
+		for ch in c0.spawn_marker.get_children():
+			if str(ch.name) == "SpawnPreviewMesh":
+				has_spawn_vis = true
+	check(c0.spawn_marker != null and not has_spawn_vis, "기본 상태: 스폰 미리보기 캡슐 없음(배치했을 때만 표시) · 시작 마커는 기본 위치")
+	check(ui._validation_label.text.find("출구 미배치") >= 0 and ui._validation_label.text.find("스폰 미배치") >= 0, "에디터 상단 안내: 출구·스폰 미배치 (저장·테스트는 가능)", ui._validation_label.text)
+
+	# 출구 없이 테스트 플레이 → 막지 않고 안내만, 클리어 판정 없음
+	check(game.start_editor_test_play(), "출구·스폰 없이도 테스트 플레이 시작 (막지 않고 안내)")
+	await process_frame
+	check(game.state == game.GameState.PLAYING and game.chamber.exit_node == null, "출구 미배치 테스트 플레이: ExitTrigger 없음")
+	check(game.hud.toast_label.text.find("출구 미배치") >= 0 and game.hud.toast_label.text.find("클리어 판정 없음") >= 0, "테스트 플레이 안내 토스트: '출구 미배치 — 클리어 판정 없음'", game.hud.toast_label.text)
+	check(game.player.global_position.distance_to(SerializerRef.DEFAULT_SPAWN_POS) < 0.3, "스폰 미배치 → 기본 시작 위치에서 시작")
+	game.player.global_position = Vector3(0.0, 0.05, -5.0)
+	game.player.velocity = Vector3.ZERO
+	for _i in 12:
+		await physics_frame
+	check(game.state == game.GameState.PLAYING, "출구가 없으면 출구 자리(0,0.05,-5)에 서 있어도 클리어 판정이 나지 않음")
+	game.return_to_editor()
+	await process_frame
+
+	# ── 28-2 [예외 1] 기본 출구·스폰·바닥도 삭제·추가 자유 — 출구 추가 시에만 클리어 트리거 생성 ──
+	var ex_it := ed.place_item("exit_gate", Vector3(0.0, 0.05, -5.0), {"uid": "v150_exit"})
+	await process_frame
+	check(not ex_it.is_empty() and game.chamber.exit_node != null, "팔레트에서 출구 추가 → ExitTrigger 생성")
+	check(bool(ed.validate_current_doc()["ok"]) and (ed.validate_current_doc()["warnings"] as Array).size() == 1, "출구 배치 후 검증: 남은 경고는 스폰 미배치 1건")
+	check(ed.delete_item("v150_exit"), "방금 배치한 출구 삭제 성공 (삭제 막힘 없음)")
+	await process_frame
+	check(game.chamber.exit_node == null and bool(ed.validate_current_doc()["ok"]), "출구 삭제 → ExitTrigger 제거 · 검증은 통과(경고만)")
+	var sp_it := ed.place_item("spawn_point", Vector3(1.0, 0.05, 2.0), {"uid": "v150_spawn"})
+	await process_frame
+	check(not sp_it.is_empty() and bool(ed.validate_current_doc()["ok"]) and (ed.validate_current_doc()["warnings"] as Array).size() == 1, "팔레트에서 스폰 추가 → 검증 통과 (남은 경고는 출구 미배치)")
+	check(ed.delete_item("v150_spawn"), "배치한 스폰 포인트 삭제 성공")
+	check(ed.delete_item("item_floor_base"), "기본 바닥(item_floor_base)도 삭제 가능")
+	check(ed.undo() and not ed.get_item_by_uid("item_floor_base").is_empty(), "삭제한 기본 바닥 Undo 복원")
+	await process_frame
+
+	# ── 28-3 [정상 2] 1m 블록 면 맞춤 쌓기 — 바닥 위 → 옆면 → 윗면, 1m 정사각 정렬 ──
+	ed.new_stage("쌓기 검증")
+	await process_frame
+	ed.select_palette(SerializerRef.palette_index_of_type("wall_block"))
+	# 공중 조준: 1m 격자 칸 중심으로 스냅
+	ed.global_position = Vector3(0.0, 6.0, 0.0)
+	ed.yaw = 0.0
+	ed.pitch = 0.0
+	ed._apply_camera_rotation()
+	ed._update_ghost_and_aim()
+	var air_ghost := ed.get_ghost_position()
+	check(air_ghost.is_equal_approx(Vector3(0.5, 6.5, -5.5)), "공중 조준 1m 블록 고스트 = 격자 칸 중심 (0.5, 6.5, -5.5)", str(air_ghost))
+	# 바닥 윗면 조준 → 바닥 위 1m 칸 (y=0.5, x/z = k+0.5)
+	ed.global_position = Vector3(2.2, 3.0, 2.7)
+	ed.yaw = 0.0
+	ed.pitch = deg_to_rad(-80.0)
+	ed._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	ed._update_ghost_and_aim()
+	var fl_ghost := ed.get_ghost_position()
+	var cell_ok := absf(fl_ghost.y - 0.5) < 0.001 and absf(fposmod(fl_ghost.x, 1.0) - 0.5) < 0.001 and absf(fposmod(fl_ghost.z, 1.0) - 0.5) < 0.001
+	check(cell_ok and fl_ghost.x > 1.0 and fl_ghost.x < 3.5 and fl_ghost.z > 1.0 and fl_ghost.z < 3.5, "바닥 조준 → 바닥 면에 딱 붙는 1m 칸 고스트 (y=0.5, x/z=k+0.5)", str(fl_ghost))
+	check(not ed._last_ghost_occupied, "빈 칸 고스트는 겹침 아님")
+	var b1 := ed.place_item()
+	await process_frame
+	check(not b1.is_empty() and str(b1["type"]) == "wall_block" and SerializerRef.arr_to_vec3(b1["size"]).is_equal_approx(Vector3.ONE) and bool(b1["portalable"]) and str(b1["kind"]) == "wall", "설치된 1m 블록: 1×1×1 · wall_block · portalable=true")
+	var b1p := SerializerRef.arr_to_vec3(b1["pos"])
+	check(b1p.is_equal_approx(fl_ghost), "블록 중심 = 바닥 면에 맞춘 격자 칸 중심")
+	check(game.chamber.portal_surfaces.size() == 2, "포탈 가능 표면: 기본 초원 바닥 + 1m 타일 블록 (2개)")
+	# 옆면 조준 → 옆 칸 (x + 1.0)
+	ed.global_position = Vector3(b1p.x + 2.5, b1p.y, b1p.z)
+	ed.camera.look_at(Vector3(b1p.x, b1p.y, b1p.z), Vector3.UP)
+	await physics_frame
+	await physics_frame
+	ed._update_ghost_and_aim()
+	var side_ghost := ed.get_ghost_position()
+	check(side_ghost.is_equal_approx(Vector3(b1p.x + 1.0, 0.5, b1p.z)), "옆면 조준 → 면에 이어 붙는 옆 칸 (x+1.0)", "%s vs %s" % [str(side_ghost), str(Vector3(b1p.x + 1.0, 0.5, b1p.z))])
+	var b2 := ed.place_item()
+	await process_frame
+	check(not b2.is_empty() and SerializerRef.arr_to_vec3(b2["pos"]).is_equal_approx(Vector3(b1p.x + 1.0, 0.5, b1p.z)), "옆 칸에 1m 블록 이어 붙이기 성공")
+	# 윗면 조준 → 위로 쌓기 (y + 1.0)
+	ed.global_position = Vector3(b1p.x + 1.0, 3.0, b1p.z)
+	ed.camera.rotation = Vector3(deg_to_rad(-89.0), 0.0, 0.0)
+	await physics_frame
+	await physics_frame
+	ed._update_ghost_and_aim()
+	var top_ghost := ed.get_ghost_position()
+	check(top_ghost.is_equal_approx(Vector3(b1p.x + 1.0, 1.5, b1p.z)), "윗면 조준 → 위로 한 칸(y=1.5)", str(top_ghost))
+	var b3 := ed.place_item()
+	await process_frame
+	check(not b3.is_empty() and SerializerRef.arr_to_vec3(b3["pos"]).is_equal_approx(Vector3(b1p.x + 1.0, 1.5, b1p.z)), "위로 1m 블록 쌓기 성공 (계단식 조합)")
+	# 같은 칸 중복 설치 거절
+	var cnt_before_dup := (ed.stage_doc["items"] as Array).size()
+	var dup_b := ed.place_item("wall_block", b1p, {"uid": "dup_try"})
+	check(dup_b.is_empty() and (ed.stage_doc["items"] as Array).size() == cnt_before_dup and SerializerRef.is_grid_cell_occupied(ed.stage_doc, b1p), "이미 블록이 있는 1m 칸에는 중복 설치 거절 (문서 무변경)")
+	# 검은 카본 블록: 포탈 불가 1m
+	ed.select_palette(SerializerRef.palette_index_of_type("carbon_block"))
+	var surfaces_before: int = game.chamber.portal_surfaces.size()
+	ed.global_position = Vector3(b1p.x - 3.4, 3.0, b1p.z)
+	ed.yaw = 0.0
+	ed.pitch = deg_to_rad(-80.0)
+	ed._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	ed._update_ghost_and_aim()
+	var cb := ed.place_item()
+	await process_frame
+	check(not cb.is_empty() and str(cb["type"]) == "carbon_block" and not bool(cb["portalable"]) and SerializerRef.arr_to_vec3(cb["size"]).is_equal_approx(Vector3.ONE), "검은 카본 블록: 1m · portalable=false")
+	check(game.chamber.portal_surfaces.size() == surfaces_before and bool(SerializerRef.validate_stage_dict(ed.stage_doc)["ok"]), "카본 블록은 포탈 가능 표면에 추가되지 않음 · 문서 검증 통과")
+
+	# ── 28-4 [정상 3 / 예외 2] 드래그로 여러 칸 쌓기·지우기 — 스트로크 전체가 Undo 1스텝 ──
+	ed.new_stage("드래그 검증")
+	await process_frame
+	ed.select_palette(SerializerRef.palette_index_of_type("wall_block"))
+	var dg1 := ed.place_item("wall_block", Vector3(0.5, 0.5, 0.5), {"uid": "dg1"})
+	var n0_drag := (ed.stage_doc["items"] as Array).size()
+	ed.begin_drag_stroke(MOUSE_BUTTON_LEFT, false)
+	ed._drag_aim_dirty = true
+	ed._last_ghost_pos = Vector3(1.5, 0.5, 0.5)
+	ed.drag_step()
+	ed._last_ghost_pos = Vector3(2.5, 0.5, 0.5)
+	ed.drag_step()
+	ed._last_ghost_pos = Vector3(2.5, 0.5, 0.5)
+	ed.drag_step()
+	# 드래그 도중 지나온 칸: 블록이 이미 있어도 스트로크가 유지됨
+	ed._last_ghost_pos = Vector3(0.5, 0.5, 0.5)
+	ed.drag_step()
+	ed.end_drag_stroke()
+	await process_frame
+	check(not dg1.is_empty() and (ed.stage_doc["items"] as Array).size() == n0_drag + 2, "좌클릭 드래그: 옆 칸 2개 이어 쌓기 (같은 칸·기존 칸 중복 무시)", "got=%d" % (ed.stage_doc["items"] as Array).size())
+	ed.undo()
+	await process_frame
+	check((ed.stage_doc["items"] as Array).size() == n0_drag, "드래그 스트로크로 쌓은 블록 2개가 Undo 1번으로 모두 취소")
+	# 우클릭 드래그 삭제: 연속 3개를 한 스트로크로 지우고 Undo 1번으로 복원
+	ed.place_item("wall_block", Vector3(1.5, 0.5, 0.5), {"uid": "dg2"})
+	ed.place_item("wall_block", Vector3(2.5, 0.5, 0.5), {"uid": "dg3"})
+	var n_before_del := (ed.stage_doc["items"] as Array).size()
+	ed._last_aimed_uid = "dg1"
+	ed.begin_drag_stroke(MOUSE_BUTTON_RIGHT, false)
+	ed.delete_aimed_item()
+	ed._last_aimed_uid = "dg2"
+	ed._drag_aim_dirty = true
+	ed.drag_step()
+	# 조준이 안 움직이면(aim_dirty=false) 연쇄 삭제하지 않는다
+	ed._last_aimed_uid = "dg3"
+	ed._drag_aim_dirty = false
+	ed.drag_step()
+	var after_no_move := (ed.stage_doc["items"] as Array).size()
+	ed._drag_aim_dirty = true
+	ed.drag_step()
+	ed.end_drag_stroke()
+	await process_frame
+	check(after_no_move == n_before_del - 2, "우클릭 드래그: 조준이 실제로 움직였을 때만 다음 블록 삭제 (한 클릭 연쇄 삭제 없음)")
+	check((ed.stage_doc["items"] as Array).size() == n_before_del - 3 and ed.get_item_by_uid("dg3").is_empty(), "우클릭 드래그로 블록 3개 삭제")
+	ed.undo()
+	await process_frame
+	check((ed.stage_doc["items"] as Array).size() == n_before_del and not ed.get_item_by_uid("dg2").is_empty() and not ed.get_item_by_uid("dg3").is_empty(), "우클릭 드래그 삭제 3개도 Undo 1번으로 모두 복원")
+	# 예외: 범위 밖 좌표 1m 블록은 검증이 거부
+	var bad_doc := SerializerRef.make_default_stage("블록 범위")
+	(bad_doc["items"] as Array).append(SerializerRef.make_item("carbon_block", Vector3(500.0, 0.5, 0.0)))
+	check(not bool(SerializerRef.validate_stage_dict(bad_doc)["ok"]), "예외: 좌표 범위(±120)를 벗어난 1m 블록은 검증 거부")
+
+	# ── 28-5 [정상 4 / 예외 3] 홀드 충전식 투척 — 짧게 1.0x, 0.9초 가득 1.8x, 상한 유지 ──
+	game.start_stage(3)
+	await process_frame
+	var p5: PlayerController = game.player
+	p5.controls_enabled = true
+	var cube5: GrabbableCube = game.chamber.cubes[0]
+	p5.global_position = Vector3(cube5.global_position.x + 1.1, 0.05, cube5.global_position.z + 1.4)
+	_aim_player_at(game, cube5.global_position)
+	p5._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	check(p5.toggle_grab(), "던지기 검증: 큐브 집기 성공")
+	# 기본 투척 속도 벡터 = 조준 방향(약간 아래) × 12.5 + 위로 2.2 — 실제 조준 방향으로 기대값 계산
+	var aim5_dir := -p5.camera.global_transform.basis.z
+	var base_throw_len := (aim5_dir.normalized() * PlayerRef.THROW_BASE_SPEED + Vector3(0.0, PlayerRef.THROW_BASE_UP, 0.0)).length()
+	# (a) 짧게 클릭(충전 0) → 기본 1.0x 속도
+	check(p5.begin_throw_charge(), "좌클릭/던짐 누름 → 던지기 충전 시작")
+	check(p5.is_throw_charging() and absf(p5.throw_charge_ratio()) < 0.001 and absf(p5.throw_speed_multiplier() - 1.0) < 0.001, "누른 직후: 충전률 0% · 속도 배율 1.0x")
+	check(p5.release_throw_charge(), "짧게 떼면 기본 투척")
+	check(absf(cube5.linear_velocity.length() - base_throw_len) < 0.05 and not p5.is_throw_charging(), "짧게 클릭 투척 초기 속도 = 기본 1.0x (%.2f m/s)" % base_throw_len, "len=%.2f" % cube5.linear_velocity.length())
+	# (b) 가득 충전 → 1.8x, 상한 초과 없음
+	cube5.reset_to_spawn()
+	await physics_frame
+	await physics_frame
+	p5.global_position = Vector3(cube5.global_position.x + 1.1, 0.05, cube5.global_position.z + 1.4)
+	_aim_player_at(game, cube5.global_position)
+	p5._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	check(p5.toggle_grab(), "두 번째 집기 성공")
+	check(p5.begin_throw_charge(), "충전 시작 (가득 채우기)")
+	p5._update_throw_charge(0.45)
+	check(absf(p5.throw_charge_ratio() - 0.5) < 0.01 and absf(p5.throw_speed_multiplier() - 1.4) < 0.01, "0.45초(50%) 충전 → 속도 배율 1.4x")
+	p5._update_throw_charge(5.0)
+	check(absf(p5.throw_charge_ratio() - 1.0) < 0.001 and absf(p5.throw_speed_multiplier() - 1.8) < 0.001, "5초 눌러도 충전률 1.0 상한 유지 · 최대 속도 배율 1.8x")
+	await process_frame
+	await process_frame
+	check(game.hud.crosshair.throw_charging and absf(game.hud.crosshair.throw_charge - 1.0) < 0.01, "충전 중 HUD 크로스헤어에 던지기 충전 호 표시")
+	check(game.hud.charge_label.text.find("던지기 충전 100%") >= 0 and game.hud.charge_label.text.find("×1.80") >= 0, "충전 중 HUD 문구: '던지기 충전 100% · 속도 ×1.80 · 최대'", game.hud.charge_label.text)
+	check(p5.release_throw_charge(), "떼면 충전한 만큼 세게 던지기")
+	check(absf(cube5.linear_velocity.length() - base_throw_len * 1.8) < 0.08, "가득 충전 투척 초기 속도 = 기본 × 1.8 (%.2f m/s)" % (base_throw_len * 1.8), "len=%.2f" % cube5.linear_velocity.length())
+	await process_frame
+	await process_frame
+	check(not game.hud.crosshair.throw_charging and not game.hud.charge_label.text.begins_with("던지기 충전"), "손을 떼면 HUD 충전 표시·문구 꺼짐")
+	# (c) 터치 던짐 버튼: 짧게 탭 = 기본, 홀드 = 충전
+	cube5.reset_to_spawn()
+	await physics_frame
+	await physics_frame
+	p5.global_position = Vector3(cube5.global_position.x + 1.1, 0.05, cube5.global_position.z + 1.4)
+	_aim_player_at(game, cube5.global_position)
+	p5._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	check(p5.toggle_grab(), "세 번째 집기 성공")
+	game.touch_ui.simulate_button("throw")
+	check(absf(cube5.linear_velocity.length() - base_throw_len) < 0.05, "터치 '던짐' 짧게 탭 = 기본 투척 1.0x")
+	cube5.reset_to_spawn()
+	await physics_frame
+	await physics_frame
+	p5.global_position = Vector3(cube5.global_position.x + 1.1, 0.05, cube5.global_position.z + 1.4)
+	_aim_player_at(game, cube5.global_position)
+	p5._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	check(p5.toggle_grab(), "네 번째 집기 성공")
+	game.touch_ui.emit_signal("throw_charge_started")
+	check(p5.is_throw_charging(), "터치 '던짐' 버튼 누름(홀드) → 충전 시작")
+	p5._update_throw_charge(0.9)
+	game.touch_ui.emit_signal("throw_released")
+	check(absf(cube5.linear_velocity.length() - base_throw_len * 1.8) < 0.08, "터치 '던짐' 홀드 후 떼기 = 최대 1.8x 투척")
+	# (d) 예외: 빈손·충전 전 떼기·투척 후 남은 충전 상태 정리
+	check(not p5.begin_throw_charge() and not p5.release_throw_charge() and not p5.is_throw_charging(), "예외: 빈손은 충전 시작·떼기 모두 false (투척 없음)")
+	cube5.reset_to_spawn()
+	await physics_frame
+	await physics_frame
+	p5.global_position = Vector3(cube5.global_position.x + 1.1, 0.05, cube5.global_position.z + 1.4)
+	_aim_player_at(game, cube5.global_position)
+	p5._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	p5.toggle_grab()
+	p5.begin_throw_charge()
+	p5.drop_held_cube()
+	check(not p5.is_throw_charging() and p5.held_cube == null, "예외: 충전 중 기물을 놓으면(F) 충전 상태도 함께 해제")
+
+	# ── 28-6 [정상 5 / 회귀] 앉아서 작은 포탈 통과 — 진입 허용 = 포탈 높이 ≥ 지금 자세의 키 ──
+	check(not PortalMathRef.can_entity_fit_portal(1.0, 0.5), "규칙: 선 키(1.8m) > 0.5x 포탈(1.125m) → 선 자세 거절")
+	check(PortalMathRef.can_entity_fit_portal(1.0, 0.5, PortalMathRef.PORTAL_FIT_TOLERANCE, PlayerRef.CROUCH_HEIGHT_RATIO), "규칙: 앉은 키(1.044m) ≤ 0.5x 포탈(1.125m) → 앉은 자세 허용")
+	check(not PortalMathRef.can_entity_fit_portal(1.0, 0.25, PortalMathRef.PORTAL_FIT_TOLERANCE, PlayerRef.CROUCH_HEIGHT_RATIO), "규칙: 0.25x 포탈(0.563m) < 앉은 키(1.044m) → 앉아도 거절")
+	check(PortalMathRef.can_entity_fit_portal(1.0, 1.0) and PortalMathRef.can_entity_fit_portal(0.5, 0.5), "회귀 규칙: 1.0x 포탈 선 통과 · 0.5x 플레이어 선 자세로 0.5x 포탈 통과")
+	game.start_custom_stage(_make_v150_crouch_stage())
+	await process_frame
+	var p6: PlayerController = game.player
+	p6.controls_enabled = true
+	var pm6: PortalManager = game.portal_mgr
+	var ch6: ChamberBuilder = game.chamber
+	var w_front: StaticBody3D = null
+	var w_right: StaticBody3D = null
+	for sb in ch6.solid_blocks:
+		var u := str(sb.get_meta("editor_uid", ""))
+		if u == "w_front":
+			w_front = sb
+		elif u == "w_right":
+			w_right = sb
+	check(w_front != null and w_right != null, "앉아서 통과 검증 스테이지: 정면 벽(+Z)·오른쪽 벽(-X) 확보")
+	var r6a := pm6.try_place_from_hit({"collider": w_front, "position": Vector3(0.0, 1.0, -4.75), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	var r6b := pm6.try_place_from_hit({"collider": w_right, "position": Vector3(5.75, 1.0, 0.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	check(bool(r6a.get("valid", false)) and bool(r6b.get("valid", false)) and pm6.both_active(), "0.5x 입구(정면 벽) + 0.5x 출구(오른쪽 벽) 포탈 설치·연결", "%s / %s" % [str(r6a.get("reason", "")), str(r6b.get("reason", ""))])
+	var tp6: Array = []
+	pm6.entity_teleported.connect(func(b, _fp, _tpp, res): tp6.append(res))
+	var blocked6: Array = []
+	pm6.entity_blocked.connect(func(b, es, ps): blocked6.append([es, ps]))
+	# (a) 선 자세: 0.5x 포탈에 막힘 + C 안내
+	p6.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 1.0)
+	p6.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	p6.virtual_move = Vector2(0.0, -1.0)
+	for _i in 100:
+		await physics_frame
+	p6.virtual_move = Vector2.ZERO
+	await process_frame
+	check(tp6.is_empty() and p6.global_position.z > -4.65, "선 자세: 1.0x 플레이어가 0.5x 포탈 앞에서 막힘(진입 거절)", "tp=%d z=%.2f" % [tp6.size(), p6.global_position.z])
+	check(not blocked6.is_empty(), "선 자세 거절 시 body_blocked_too_large 신호 발생")
+	check(game.hud.toast_label.text.find("앉아서 들어가기: C") >= 0, "HUD 토스트: '포탈이 작아 못 들어감 — 앉아서 들어가기: C'", game.hud.toast_label.text)
+	game._update_crosshair_feedback()
+	check(game.hud.aim_prompt_label.text.find("앉아서 들어가기: C") >= 0, "HUD 조준 문구에도 '앉아서 들어가기: C' 안내", game.hud.aim_prompt_label.text)
+	# (b) 앉은 자세: 콜리전·눈높이·포탈 상태 키가 앉은 키 → 문턱 열림·텔레포트 성공
+	tp6.clear()
+	p6.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 1.0)
+	p6.velocity = Vector3.ZERO
+	p6.set_crouch_desired(true)
+	await physics_frame
+	var cap6: CapsuleShape3D = p6.collider.shape as CapsuleShape3D
+	check(p6.is_crouching and absf(p6.get_current_height() - 1.044) < 0.01 and absf(cap6.height - 1.044) < 0.02 and p6.head_pivot.position.y < 1.0, "C 앉기: 콜리전 캡슐 높이·눈높이·현재 키가 앉은 키(1.044m)로 줄어듦", "cap=%.3f eye=%.2f" % [cap6.height, p6.head_pivot.position.y])
+	var st6: Dictionary = p6.get_portal_state()
+	check(absf(float(st6["height"]) - 1.044) < 0.01 and absf(float(st6["stance_height_mult"]) - 0.58) < 0.01, "get_portal_state: 현재 자세 높이(1.044m) · 자세 배율(0.58) 보고")
+	for _i in 10:
+		await physics_frame
+	p6.virtual_move = Vector2(0.0, -1.0)
+	for _i in 150:
+		await physics_frame
+		if not tp6.is_empty():
+			break
+	p6.virtual_move = Vector2.ZERO
+	check(tp6.size() == 1 and absf(p6.entity_scale - 1.0) < 0.01, "앉은 자세: 0.5x 포탈 문턱 열림 → 텔레포트 성공 (0.5x→0.5x 배율 유지)", "tp=%d z=%.2f" % [tp6.size(), p6.global_position.z])
+	check(p6.global_position.x > 4.5, "앉은 채로 출구(오른쪽 벽 1.0x 포탈) 앞으로 이동 완료", "pos=%s" % str(p6.global_position))
+	# (c) 앉아도 못 들어가는 포탈: 앉은 키보다 작은 포탈은 거절 안내
+	game._on_entity_blocked(p6, 1.0, 0.25)
+	check(game.hud.toast_label.text.find("앉아도 못 들어감") >= 0, "앉은 키보다 작은 포탈: '너무 작아 통과 불가 (앉아도 못 들어감)' 안내", game.hud.toast_label.text)
+	# (d) 회귀: 1.0x 포탈은 선 자세로 그대로 통과
+	pm6.clear_all()
+	await physics_frame
+	var r6c := pm6.try_place_from_hit({"collider": w_front, "position": Vector3(0.0, 1.5, -4.75), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r6d := pm6.try_place_from_hit({"collider": w_right, "position": Vector3(5.75, 1.5, 0.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r6c.get("valid", false)) and bool(r6d.get("valid", false)), "1.0x 포탈 쌍 설치")
+	tp6.clear()
+	p6.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 1.0)
+	p6.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	p6.virtual_move = Vector2(0.0, -1.0)
+	for _i in 150:
+		await physics_frame
+		if not tp6.is_empty():
+			break
+	p6.virtual_move = Vector2.ZERO
+	check(tp6.size() == 1 and p6.global_position.x > 4.5, "회귀: 1.0x 포탈은 선 자세로 그대로 진입·통과", "tp=%d x=%.2f" % [tp6.size(), p6.global_position.x])
+	# (e) 회귀: 0.5x로 작아진 플레이어가 서서 0.5x 포탈 통과
+	pm6.clear_all()
+	await physics_frame
+	var r6e := pm6.try_place_from_hit({"collider": w_front, "position": Vector3(0.0, 1.0, -4.75), "normal": Vector3(0, 0, 1)}, Vector3.UP, PortalNodeRef.PortalColor.BLUE, 0.5)
+	var r6f := pm6.try_place_from_hit({"collider": w_right, "position": Vector3(5.75, 1.0, 0.0), "normal": Vector3(-1, 0, 0)}, Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 0.5)
+	check(bool(r6e.get("valid", false)) and bool(r6f.get("valid", false)), "0.5x 포탈 쌍 설치")
+	tp6.clear()
+	p6.reset_at(Vector3(0.0, 0.05, 0.6), 0.0, 0.5)
+	p6.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	p6.virtual_move = Vector2(0.0, -1.0)
+	for _i in 150:
+		await physics_frame
+		if not tp6.is_empty():
+			break
+	p6.virtual_move = Vector2.ZERO
+	check(tp6.size() == 1 and p6.global_position.x > 4.5 and not p6.is_crouching, "회귀: 0.5x 플레이어는 서서 0.5x 포탈 통과 (무조건 앉기 제한 없음)", "tp=%d x=%.2f" % [tp6.size(), p6.global_position.x])
+	pm6.clear_all()
+
+	# ── 28-7 [정상 6 / 예외] 큐브 위에 올라선 채 든 기물 자동 내려놓기 · 올라선 큐브는 잡기/던지기 대상 아님 · 이동해도 안 날아감 ──
+	game.start_custom_stage(_make_v150_cube_stage())
+	await process_frame
+	var p7: PlayerController = game.player
+	p7.controls_enabled = true
+	var cube7: GrabbableCube = game.chamber.cubes[0]
+	for _i in 12:
+		await physics_frame
+	var c7_half := PortalMathRef.BASE_CUBE_SIZE * cube7.cube_scale * 0.5
+	var c7_top := cube7.global_position.y + c7_half
+	p7.reset_at(Vector3(cube7.global_position.x, c7_top + 0.02, cube7.global_position.z), 0.0, 1.0)
+	p7.velocity = Vector3.ZERO
+	for _i in 12:
+		await physics_frame
+	check(p7.is_on_floor() and absf(p7.global_position.y - c7_top) < 0.08, "재현 준비: 플레이어가 바닥 위 큐브(%.2fm) 위에 올라섬" % (c7_half * 2.0), "p_y=%.3f top=%.3f" % [p7.global_position.y, c7_top])
+	# (a) 올라선 큐브는 잡기 입력 거절
+	p7.pitch = deg_to_rad(-88.0)
+	p7._apply_camera_rotation()
+	await physics_frame
+	await physics_frame
+	var aim7: Dictionary = p7.cast_aim_ray(p7.grab_range, 4)
+	check(not aim7.is_empty() and aim7.get("collider", null) == cube7, "재현 조건: 발밑 큐브를 조준(레이캐스트가 큐브 명중)")
+	check(not p7.toggle_grab() and p7.held_cube == null, "발밑에 깔고 올라선 큐브는 잡기 거절 (잡기 입력 무시)")
+	# (b) 든 상태로 발밑에 깔고 올라서면 자동으로 내려놓음
+	cube7.set_held(true)
+	p7.held_cube = cube7
+	await physics_frame
+	check(p7.held_cube == null and not cube7.is_held, "v1.5.0: 든 기물을 발밑에 깔고 올라섰으면 자동으로 내려놓음 (잡기 해제)")
+	# (c) 이동해도 큐브는 바닥에, 플레이어는 큐브 위를 걷기만 (타고 날아다니지 않음)
+	var cube7_y0 := cube7.global_position.y
+	var cube7_pos0 := cube7.global_position
+	var p7_y0 := p7.global_position.y
+	p7.pitch = 0.0
+	p7.yaw = 0.0
+	p7._apply_camera_rotation()
+	for _i in 6:
+		await physics_frame
+	p7.virtual_move = Vector2(0.0, -1.0)
+	var max_player_y := p7.global_position.y
+	for _i in 60:
+		await physics_frame
+		max_player_y = maxf(max_player_y, p7.global_position.y)
+	p7.virtual_move = Vector2.ZERO
+	await physics_frame
+	check(absf(cube7.global_position.y - cube7_y0) < 0.06 and Vector2(cube7.global_position.x - cube7_pos0.x, cube7.global_position.z - cube7_pos0.z).length() < 0.25, "이동 후 큐브는 바닥 위치 그대로 (y·수평 변화 없음)", "dy=%.3f dpos=%.2f" % [cube7.global_position.y - cube7_y0, Vector2(cube7.global_position.x - cube7_pos0.x, cube7.global_position.z - cube7_pos0.z).length()])
+	check(max_player_y <= p7_y0 + 0.15, "이동 중 플레이어 고도 상승 없음 (타고 날아다니지 않음)", "y0=%.3f max=%.3f" % [p7_y0, max_player_y])
+	check(p7.global_position.z < cube7_pos0.z - 1.5, "플레이어는 큐브에서 내려가 앞으로 걸어감", "z=%.2f" % p7.global_position.z)
+	# (d) 예외: 올라선 채 다시 들고 던지기/충전 시도 → 던지지 않고 자동 내려놓기
+	p7.global_position = Vector3(cube7.global_position.x, cube7.global_position.y + c7_half + 0.02, cube7.global_position.z)
+	p7.velocity = Vector3.ZERO
+	for _i in 10:
+		await physics_frame
+	cube7.set_held(true)
+	p7.held_cube = cube7
+	check(not p7.begin_throw_charge() and p7.held_cube == null and not cube7.is_held and not p7.is_throw_charging(), "예외: 발밑에 깔고 선 기물로 던지기 충전 시도 → 던지지 않고 내려놓음")
+	check(cube7.linear_velocity.length() < 1.5, "예외: 던져지지 않음 (큐브 속도 거의 0)")
+	_cleanup()
+

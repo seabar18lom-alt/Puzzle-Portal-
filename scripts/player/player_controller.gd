@@ -5,6 +5,8 @@ extends CharacterBody3D
 ## - 손·팔·발사기 뷰모델 제거 (순수 1인칭 시점 + 발사 반동/플래시 피드백)
 ## - 앉기/웅크리기(C, 천장 막힘 시 일어나기 보류), 달리기(Shift, 홀드/토글)
 ## - F 물체 잡기/놓기/던지기 + 원래 크기 인벤토리 회수 + 무거운 기물(heavy_prop) 잡기/밀기 거부
+## - v1.5.0: 던지기를 누른 채 충전(0~0.9초)하면 초기 속도 1.0x→1.8x로 더 멀리 날아간다.
+##   든 기물을 발밑에 깔고 올라섰으면 자동으로 내려놓는다(타고 날아다니는 버그 방지).
 ## - F1 개발자 모드 노클립(noclip_enabled) 및 무적(god_mode) 지원
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
@@ -21,6 +23,11 @@ const KILL_Y := -18.0
 const CROUCH_HEIGHT_RATIO := 0.58
 const SPRINT_MULT := 1.45
 const CROUCH_SPEED_MULT := 0.55
+## v1.5.0: 홀드 충전식 투척 — 짧게 클릭 1.0x, 0.9초 가득 충전 시 1.8x
+const THROW_BASE_SPEED := 12.5
+const THROW_BASE_UP := 2.2
+const THROW_CHARGE_TIME := 0.9
+const THROW_CHARGE_MAX_MULT := 1.8
 
 var entity_scale: float = 1.0
 var current_mass: float = PortalMathRef.BASE_PLAYER_MASS
@@ -65,6 +72,8 @@ var camera: Camera3D
 var hold_point: Marker3D
 var collider: CollisionShape3D
 var held_cube: Node3D = null
+var throw_charging: bool = false
+var throw_charge_time: float = 0.0
 
 
 func _ready() -> void:
@@ -289,7 +298,9 @@ func get_move_input_vector() -> Vector2:
 
 func _physics_process(delta: float) -> void:
 	if not controls_enabled:
+		cancel_throw_charge()
 		return
+	_update_throw_charge(delta)
 
 	# 보류된 일어서기 재검사
 	if is_crouching and not _want_crouch:
@@ -480,6 +491,10 @@ func toggle_grab() -> bool:
 		if obj.has_method("can_grab") and not bool(obj.can_grab()):
 			emit_signal("action_feedback", "무거운 원래 대형 기물은 들거나 밀 수 없습니다 — 포탈로 이동하세요")
 			return false
+		# v1.5.0: 발밑에 깔고 올라선 기물은 잡기 대상이 아니다
+		if obj is Node3D and is_standing_on_cube(obj as Node3D):
+			emit_signal("action_feedback", "발밑에 깔고 선 기물은 잡을 수 없습니다 — 내려서서 잡으세요")
+			return false
 		held_cube = obj as Node3D
 		held_cube.set_held(true)
 		emit_signal("grab_changed", held_cube)
@@ -487,13 +502,97 @@ func toggle_grab() -> bool:
 	return false
 
 
-func throw_held_cube(throw_speed := 12.5) -> bool:
+## v1.5.0: 잡은 기물을 누르고 있기 시작 — 놓을 때까지 충전 시간이 쌓인다.
+func begin_throw_charge() -> bool:
 	if held_cube == null or not is_instance_valid(held_cube):
 		return false
+	if is_standing_on_cube(held_cube):
+		# 발밑에 깔고 올라선 채로 던지려 하면 잡지 않은 상태로 내려놓는다
+		cancel_throw_charge()
+		drop_held_cube()
+		emit_signal("action_feedback", "발밑에 깔고 선 기물은 자동으로 내려놓았습니다")
+		return false
+	throw_charging = true
+	throw_charge_time = 0.0
+	return true
+
+
+func cancel_throw_charge() -> void:
+	throw_charging = false
+	throw_charge_time = 0.0
+
+
+func is_throw_charging() -> bool:
+	return throw_charging
+
+
+func throw_charge_ratio() -> float:
+	if not throw_charging:
+		return 0.0
+	return clampf(throw_charge_time / THROW_CHARGE_TIME, 0.0, 1.0)
+
+
+func throw_speed_multiplier() -> float:
+	return lerpf(1.0, THROW_CHARGE_MAX_MULT, throw_charge_ratio())
+
+
+func _update_throw_charge(delta: float) -> void:
+	if held_cube == null or not is_instance_valid(held_cube):
+		cancel_throw_charge()
+		return
+	# v1.5.0: 발밑에 깔고 올라선 순간 자동으로 놓는다 (든 채로 타고 날아다니는 버그 방지)
+	if is_standing_on_cube(held_cube):
+		cancel_throw_charge()
+		drop_held_cube()
+		return
+	if throw_charging:
+		throw_charge_time = minf(throw_charge_time + delta, THROW_CHARGE_TIME)
+
+
+## v1.5.0: 던지기 버튼/좌클릭을 떼는 순간 — 충전한 만큼 1.0x~1.8x 속도로 던진다.
+func release_throw_charge() -> bool:
+	if not throw_charging:
+		return false
+	var mult := throw_speed_multiplier()
+	cancel_throw_charge()
+	if held_cube == null or not is_instance_valid(held_cube):
+		return false
+	if is_standing_on_cube(held_cube):
+		drop_held_cube()
+		return false
+	return throw_held_cube(THROW_BASE_SPEED, mult)
+
+
+## v1.5.0: 이 기물 위에 플레이어가 올라서 있는지 (발이 기물 윗면 근처 + 수평 거리 안)
+func is_standing_on_cube(cube: Node3D) -> bool:
+	if cube == null or not is_instance_valid(cube):
+		return false
+	var cscale := 1.0
+	if cube.get("cube_scale") != null:
+		cscale = float(cube.get("cube_scale"))
+	var half := PortalMathRef.BASE_CUBE_SIZE * cscale * 0.5
+	var top_y := cube.global_position.y + half
+	var feet_y := global_position.y
+	var hdist := Vector2(global_position.x - cube.global_position.x, global_position.z - cube.global_position.z).length()
+	var reach := half + PortalMathRef.BASE_PLAYER_RADIUS * entity_scale * 0.75
+	if hdist > reach:
+		return false
+	return feet_y >= top_y - 0.30 and feet_y <= top_y + 0.55
+
+
+func throw_held_cube(throw_speed := THROW_BASE_SPEED, velocity_mult := 1.0) -> bool:
+	if held_cube == null or not is_instance_valid(held_cube):
+		cancel_throw_charge()
+		return false
+	if is_standing_on_cube(held_cube):
+		cancel_throw_charge()
+		drop_held_cube()
+		return false
+	cancel_throw_charge()
 	var cube_ref := held_cube
 	held_cube = null
 	var dir := -camera.global_transform.basis.z if camera != null else -global_transform.basis.z
-	var throw_vel := dir.normalized() * throw_speed + Vector3(0.0, 2.2, 0.0)
+	var throw_vel := (dir.normalized() * throw_speed + Vector3(0.0, THROW_BASE_UP, 0.0)) * maxf(velocity_mult, 0.01)
 	if cube_ref.has_method("apply_throw"):
 		cube_ref.apply_throw(throw_vel)
 	elif cube_ref.has_method("set_held"):
@@ -513,6 +612,11 @@ func try_recover_aimed_or_held() -> Dictionary:
 			target = hit["collider"] as Node3D
 	if target == null or not target.has_method("can_recover_to_inventory"):
 		return {"ok": false, "reason": "회수할 아이템이 없습니다"}
+	# v1.5.0: 발밑에 깔고 올라선 기물은 회수 대상이 아니다
+	if held_cube == null and target is Node3D and is_standing_on_cube(target as Node3D):
+		var stand_msg := "발밑에 깔고 선 기물은 회수할 수 없습니다 — 내려서서 회수하세요"
+		emit_signal("action_feedback", stand_msg)
+		return {"ok": false, "reason": stand_msg}
 	if not bool(target.can_recover_to_inventory()):
 		var origin := str(target.get("origin_kind"))
 		var msg := "원래 큰 기물은 인벤토리로 회수할 수 없습니다" if origin != "inventory_item" else "원래 크기(%.2fx)로 축소해야 회수할 수 있습니다" % float(target.get("original_scale"))
@@ -535,6 +639,7 @@ func try_recover_aimed_or_held() -> Dictionary:
 
 
 func drop_held_cube() -> void:
+	cancel_throw_charge()
 	if held_cube != null and is_instance_valid(held_cube):
 		if held_cube.has_method("set_held"):
 			held_cube.set_held(false)
@@ -548,6 +653,11 @@ func _update_held_cube(delta: float) -> void:
 	if not is_instance_valid(held_cube):
 		held_cube = null
 		emit_signal("grab_changed", null)
+		return
+	# v1.5.0: 든 기물을 발밑에 깔고 올라섰으면 자동으로 내려놓는다 — 바닥에 놓인 기물 위를 걷게 함
+	if is_standing_on_cube(held_cube):
+		cancel_throw_charge()
+		drop_held_cube()
 		return
 	var target := hold_point.global_position
 	if held_cube is RigidBody3D:
@@ -574,6 +684,9 @@ func get_portal_state() -> Dictionary:
 		"height": h,
 		"radius": PortalMathRef.BASE_PLAYER_RADIUS * entity_scale,
 		"held": false,
+		# v1.5.0: 현재 자세 높이 배율 (선 자세 1.0 · 앉은 자세 0.58) — 포탈 진입 높이 비교 기준
+		"stance_height_mult": CROUCH_HEIGHT_RATIO if is_crouching else 1.0,
+		"crouching": is_crouching,
 	}
 
 

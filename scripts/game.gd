@@ -1,6 +1,7 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.4.0 — 1인칭 3D 메인 게임 + 스튜디오(창작) 모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.5.0 — 1인칭 3D 메인 게임 + 스튜디오(창작) 모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## - [v1.5.0] 창작 기본 스타터 = 포탈 가능 1m 타일 블록 초원(패널·스폰·출구 기본 없음, 자유 삭제/추가) · 1m 블록 면 맞춤 쌓기/드래그 채우기 · 홀드 충전 투척(1.0→1.8x) · 앉은 자세로 작은 포탈 통과 · 든 기물을 밟으면 자동 내려놓기
 ## - [v1.3.0] 비주얼 패스 — 포탈 3D 프레임/볼텍스 셰이더/열기·닫기 연출 · 스킬 6종 이펙트 · HUD·스킬 아이콘 · 기물 3D 모델
 ## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
 ## - [v1.2.1] 몸집 고려 문턱 판정(낮은 블록 앞면 포탈 진입 수정) · 3-1 단차 제거/출구 바닥화 · 전용 포탈 패널 제거 · 1m 타일/카본 재질 · 포탈 시야 개선
@@ -88,6 +89,9 @@ var inspect_active: bool = false
 var skill_tree_open: bool = false
 var debug_overlay_toggled: bool = false
 var _last_aim_hit: Dictionary = {}
+## v1.5.0: 포탈 진입 거절 안내(앉아서 들어가기: C)를 HUD 조준 문구에 잠시 유지
+var _entry_hint_timer: float = 0.0
+var _entry_hint_text: String = ""
 
 
 func _ready() -> void:
@@ -292,9 +296,13 @@ func _build_ui_nodes() -> void:
 		if state == GameState.PLAYING and not _is_gameplay_input_locked():
 			handle_f_grab_or_deploy()
 	)
-	touch_ui.throw_pressed.connect(func():
+	touch_ui.throw_charge_started.connect(func():
 		if state == GameState.PLAYING and not _is_gameplay_input_locked():
-			player.throw_held_cube()
+			player.begin_throw_charge()
+	)
+	touch_ui.throw_released.connect(func():
+		if state == GameState.PLAYING and not _is_gameplay_input_locked():
+			player.release_throw_charge()
 	)
 	touch_ui.crouch_toggled.connect(func():
 		if state == GameState.PLAYING and not _is_gameplay_input_locked():
@@ -359,6 +367,17 @@ func _build_ui_nodes() -> void:
 		if editor.delete_aimed_item():
 			sfx.play("erase")
 	)
+	# v1.5.0: 터치 설치/삭제 버튼을 누르고 조준을 옹기면 여러 칸 이어 쌓기/지우기 (Undo 1스텝)
+	editor_ui.place_drag_started.connect(func():
+		if state == GameState.EDITOR and not editor.ui_modal_open:
+			editor.begin_drag_stroke(MOUSE_BUTTON_LEFT, false)
+	)
+	editor_ui.place_drag_ended.connect(func(): editor.end_drag_stroke())
+	editor_ui.delete_drag_started.connect(func():
+		if state == GameState.EDITOR and not editor.ui_modal_open:
+			editor.begin_drag_stroke(MOUSE_BUTTON_RIGHT, false)
+	)
+	editor_ui.delete_drag_ended.connect(func(): editor.end_drag_stroke())
 	editor_ui.select_aimed_requested.connect(func(): editor.select_aimed_item())
 	editor_ui.property_apply_requested.connect(func(uid: String, patch: Dictionary):
 		if editor.update_item_properties(uid, patch):
@@ -651,7 +670,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.4.0",
+		"app_version": "1.5.0",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),
@@ -785,6 +804,8 @@ func _load_stage_data(data: Dictionary, show_dialogue := true) -> void:
 		hud.show_subtitle(str(line["speaker"]), str(line["text"]), 7.5)
 	elif show_dialogue:
 		hud.show_subtitle("창작 테스트룸", str(current_stage_data.get("hint", "")), 5.5)
+	if show_dialogue and is_custom and not bool(current_stage_data.get("has_exit", true)):
+		hud.show_toast("출구 미배치 — 이 스테이지는 클리어 판정이 없습니다", 3.2)
 	emit_signal("stage_loaded", current_stage_id)
 
 
@@ -850,7 +871,13 @@ func start_editor_test_play() -> bool:
 	_load_stage_data(sdata, false)
 	sfx.start_bgm()
 	_set_state(GameState.PLAYING)
-	hud.show_toast("테스트 플레이 중 — Esc 메뉴로 에디터 복귀", 3.2)
+	# v1.5.0: 출구·스폰 미배치는 막지 않고 안내만 보여 준다
+	if not bool(sdata.get("has_exit", true)):
+		hud.show_toast("출구 미배치 — 클리어 판정 없음 · 팔레트 [핵심]에서 출구를 추가하세요", 3.4)
+	elif not bool(sdata.get("has_spawn", true)):
+		hud.show_toast("스폰 미배치 — 기본 시작 위치 사용 · Esc 메뉴로 에디터 복귀", 3.0)
+	else:
+		hud.show_toast("테스트 플레이 중 — Esc 메뉴로 에디터 복귀", 3.2)
 	_crumb("CREATIVE_TEST_PLAY", {"mode": "PLAYING"})
 	return true
 
@@ -921,6 +948,11 @@ func _set_state(new_state: int) -> void:
 	state = new_state
 	var playing := state == GameState.PLAYING
 	var editing := state == GameState.EDITOR
+	if not playing:
+		if player != null:
+			player.cancel_throw_charge()
+		if hud != null:
+			hud.set_throw_charge(false, 0.0, 1.0)
 	hud.visible = playing
 	editor_ui.visible = editing
 	var show_touch := settings.should_show_touch_controls()
@@ -1354,9 +1386,13 @@ func _handle_playing_input(event: InputEvent) -> void:
 			elif portal_skill_active:
 				confirm_portal_skill()
 			elif player.held_cube != null:
-				player.throw_held_cube()
+				# v1.5.0: 누르고 있는 동안 충전, 떼면 충전한 만큼 세게 던진다
+				player.begin_throw_charge()
 			else:
 				fire_portal_unified()
+	elif event.is_action_released(&"pp_portal_blue"):
+		if not settings.should_show_touch_controls() and player.is_throw_charging():
+			player.release_throw_charge()
 	elif event.is_action_pressed(&"pp_portal_orange"):
 		if not settings.should_show_touch_controls():
 			if portal_skill_active:
@@ -1443,15 +1479,22 @@ func _handle_editor_input(event: InputEvent) -> void:
 					if mb.position.y > 66.0 and mb.position.y < vp.y - 94.0:
 						Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 				else:
+					# v1.5.0: 누른 채 조준을 옹기면 이어 쌓기(드래그), 떼면 종료
+					editor.begin_drag_stroke(MOUSE_BUTTON_LEFT, true)
 					if not editor.place_item().is_empty():
 						sfx.play("seal")
 		elif mb.button_index == MOUSE_BUTTON_RIGHT:
 			if not settings.should_show_touch_controls() and (DisplayServer.get_name() == "headless" or Input.mouse_mode == Input.MOUSE_MODE_CAPTURED):
+				editor.begin_drag_stroke(MOUSE_BUTTON_RIGHT, true)
 				if editor.delete_aimed_item():
 					sfx.play("erase")
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
 			editor.select_aimed_item()
 			editor_ui.set_inspector_open(true)
+	if event is InputEventMouseButton and not event.pressed and not editor.ui_modal_open:
+		var mbr: InputEventMouseButton = event
+		if mbr.button_index == MOUSE_BUTTON_LEFT or mbr.button_index == MOUSE_BUTTON_RIGHT:
+			editor.end_drag_stroke()
 
 
 func _on_editor_doc_changed(doc: Dictionary) -> void:
@@ -1586,6 +1629,8 @@ func _process(delta: float) -> void:
 			"orange_dist": portal_mgr.orange_portal.last_viewer_distance if portal_mgr.orange_portal.is_placed else 0.0,
 		})
 
+	if _entry_hint_timer > 0.0:
+		_entry_hint_timer = maxf(0.0, _entry_hint_timer - delta)
 	if state == GameState.PLAYING:
 		if not _is_gameplay_input_locked():
 			stage_elapsed += delta
@@ -1596,6 +1641,8 @@ func _process(delta: float) -> void:
 			_update_portal_skill_preview()
 		if inspect_active:
 			hud.show_inspect_info(true, _get_aimed_inspect_info(), player.get_current_height(), player.entity_scale)
+		# v1.5.0: 던지기 홀드 충전 표시 (충전 중에만 작은 호 + 문구)
+		hud.set_throw_charge(player.is_throw_charging(), player.throw_charge_ratio(), player.throw_speed_multiplier())
 		_update_crosshair_feedback()
 		_update_skill_fx(delta)
 	elif state == GameState.EDITOR:
@@ -1613,10 +1660,19 @@ func _process(delta: float) -> void:
 
 
 func _update_crosshair_feedback() -> void:
+	# v1.5.0: 포탈 진입 거절 안내를 잠시 조준 문구로 보여 준다 (예: 앉아서 들어가기: C)
+	if _entry_hint_timer > 0.0 and not _entry_hint_text.is_empty():
+		if skill_fx != null:
+			skill_fx.update_aim_field(false, Vector3.ZERO, 0.3, true)
+		hud.set_aim_feedback("invalid", _entry_hint_text)
+		return
 	if player.held_cube != null:
 		if skill_fx != null:
 			skill_fx.update_aim_field(false, Vector3.ZERO, 0.3, true)
-		hud.set_aim_feedback("grabbable", "F: 놓기 · 좌클릭: 던지기")
+		if player.is_throw_charging():
+			hud.set_aim_feedback("grabbable", "놓기: F · 떼면 던지기 ×%.2f" % player.throw_speed_multiplier())
+		else:
+			hud.set_aim_feedback("grabbable", "F: 놓기 · 좌클릭 길게: 던지기 충전")
 		return
 	var cube_hit := player.cast_aim_ray(player.grab_range, 4)
 	if not cube_hit.is_empty():
@@ -1705,8 +1761,17 @@ func _on_entity_teleported(body: Node3D, _from_p: PortalNode, _to_p: PortalNode,
 
 func _on_entity_blocked(body: Node3D, entity_scale: float, portal_scale: float) -> void:
 	sfx.play("ui")
-	if body == player and hud != null:
-		hud.show_toast("몸집(%.2fx)이 포탈(%.2fx)보다 커서 통과 불가" % [entity_scale, portal_scale], 2.4)
+	if body != player or hud == null:
+		return
+	# v1.5.0: 진입 허용 = 포탈 높이 ≥ 지금 자세의 키. 서 있으면 거절되지만 앉으면 들어가는 포탈이면 C 안내를 보여 준다.
+	var crouch_fit := PortalMathRef.can_entity_fit_portal(entity_scale, portal_scale, PortalMathRef.PORTAL_FIT_TOLERANCE, PlayerScript.CROUCH_HEIGHT_RATIO)
+	if not player.is_crouching and crouch_fit:
+		_entry_hint_text = "포탈이 작음 — 앉아서 들어가기: C"
+		hud.show_toast("포탈이 작아 못 들어감 — 앉아서 들어가기: C", 2.6)
+	else:
+		_entry_hint_text = "포탈이 앉은 키보다도 작아 통과 불가 (%.2fx 포탈)" % portal_scale
+		hud.show_toast("포탈이 너무 작아 통과 불가 (앉아도 못 들어감)", 2.4)
+	_entry_hint_timer = 1.8
 
 
 func _on_player_scale_changed(new_scale: float, phys: Dictionary) -> void:

@@ -15,6 +15,9 @@ signal recall_pressed()
 signal jump_pressed()
 signal grab_pressed()
 signal throw_pressed()
+## v1.5.0: 홀드 충전식 투척 — 누르고 있으면 충전, 떼면 던짐
+signal throw_charge_started()
+signal throw_released()
 signal crouch_toggled()
 signal inspect_toggled()
 signal skill_tree_pressed()
@@ -69,7 +72,8 @@ func _build_buttons() -> void:
 	right_box.add_child(_grab_button)
 
 	var btn_throw := _make_action_button("던짐", Rect2(186, 140, 76, 56), Color("#ffd166"))
-	btn_throw.pressed.connect(func(): emit_signal("throw_pressed"))
+	btn_throw.button_down.connect(func(): emit_signal("throw_charge_started"))
+	btn_throw.button_up.connect(func(): emit_signal("throw_released"))
 	right_box.add_child(btn_throw)
 
 	_crouch_button = _make_action_button("앉기C", Rect2(10, 140, 84, 56), UiThemeRef.DIM)
@@ -208,7 +212,9 @@ func simulate_button(action_name: String) -> bool:
 			emit_signal("grab_pressed")
 			return true
 		"throw":
-			emit_signal("throw_pressed")
+			# 짧게 누르고 떼면 기본 투척 (홀드 충전 없이 1.0x)
+			emit_signal("throw_charge_started")
+			emit_signal("throw_released")
 			return true
 		"crouch":
 			emit_signal("crouch_toggled")

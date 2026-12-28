@@ -15,7 +15,9 @@ const DEFAULT_USER_PREFAB_DIR := "user://custom_presets"
 const PREFAB_VERSION := 1
 const USER_PREFAB_CATEGORY := "내 기믹 세트"
 const PREFAB_CATEGORY_ORDER: Array[String] = ["포탈 조합", "압력판·개폐문", "구조·이동", "내 기믹 세트"]
-## 기본 스타터 템플릿(스폰·출구·기본 바닥·기본 패널)은 사용자 프리팹 저장 대상에서 뺀다.
+## 기본 스타터 스캐폴드(기본 바닥·v1.4.0 이하 기본 패널/스폰/출구)는 사용자 프리팹 저장 대상에서 뺀다.
+## v1.5.0 기본 스타터는 바닥(item_floor_base) 1개뿐이지만, 옛 저장 문서의 item_panel_l/r·item_spawn·item_exit도
+## 스캐폴드로 계속 제외해 하위 호환을 유지한다.
 const SCAFFOLD_UIDS: Array[String] = ["item_floor_base", "item_panel_l", "item_panel_r", "item_spawn", "item_exit"]
 
 

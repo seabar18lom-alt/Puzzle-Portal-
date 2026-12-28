@@ -235,7 +235,8 @@ func build_stage(data: Dictionary, shadows_enabled := true, editor_mode := false
 		if bool(b.get("portalable", false)):
 			portal_surfaces.append(sb)
 
-	# 스폰 마커
+	# 스폰 마커 (스폰 미배치 시에도 기본 시작 위치 마커는 두되, 에디터 미리보기는 실제 배치했을 때만)
+	var has_spawn := bool(stage_data.get("has_spawn", true))
 	spawn_marker = Marker3D.new()
 	spawn_marker.name = "PlayerSpawn"
 	spawn_marker.position = stage_data.get("spawn", Vector3.ZERO)
@@ -244,27 +245,29 @@ func build_stage(data: Dictionary, shadows_enabled := true, editor_mode := false
 	if not spawn_uid.is_empty():
 		spawn_marker.set_meta("editor_uid", spawn_uid)
 	add_child(spawn_marker)
-	if editor_mode:
+	if editor_mode and has_spawn:
 		_attach_spawn_editor_visual(spawn_marker, spawn_uid)
 
-	# 출구 트리거
+	# 출구 트리거 — v1.5.0: 출구 미배치(has_exit=false)면 ExitTrigger를 만들지 않는다(클리어 판정 없음)
 	var exit_cfg: Dictionary = stage_data.get("exit", {})
-	exit_node = ExitScript.new()
-	exit_node.setup(
-		exit_cfg.get("pos", Vector3(0.0, 0.05, -6.0)),
-		float(exit_cfg.get("min_scale", 0.0)),
-		float(exit_cfg.get("max_scale", 99.0)),
-		false,
-		bool(exit_cfg.get("ending", false))
-	)
-	var exit_uid := str(exit_cfg.get("uid", ""))
-	if not exit_uid.is_empty():
-		exit_node.set_meta("editor_uid", exit_uid)
-	exit_node.exit_reached.connect(func(): emit_signal("exit_reached"))
-	exit_node.exit_blocked.connect(func(r: String): emit_signal("exit_blocked", r))
-	add_child(exit_node)
-	if editor_mode and not exit_uid.is_empty():
-		_attach_editor_pick_box(exit_node, exit_uid, Vector3(2.2, 2.8, 2.2), Vector3(0.0, 1.4, 0.0))
+	var has_exit := bool(exit_cfg.get("has_exit", true))
+	if has_exit:
+		exit_node = ExitScript.new()
+		exit_node.setup(
+			exit_cfg.get("pos", Vector3(0.0, 0.05, -6.0)),
+			float(exit_cfg.get("min_scale", 0.0)),
+			float(exit_cfg.get("max_scale", 99.0)),
+			false,
+			bool(exit_cfg.get("ending", false))
+		)
+		var exit_uid := str(exit_cfg.get("uid", ""))
+		if not exit_uid.is_empty():
+			exit_node.set_meta("editor_uid", exit_uid)
+		exit_node.exit_reached.connect(func(): emit_signal("exit_reached"))
+		exit_node.exit_blocked.connect(func(r: String): emit_signal("exit_blocked", r))
+		add_child(exit_node)
+		if editor_mode and not exit_uid.is_empty():
+			_attach_editor_pick_box(exit_node, exit_uid, Vector3(2.2, 2.8, 2.2), Vector3(0.0, 1.4, 0.0))
 
 	# 오브젝트 루트 (큐브·발판·게이트·고정포탈)
 	var obj_root := Node3D.new()
@@ -556,7 +559,7 @@ func validate_integrity() -> Dictionary:
 	var errors: Array[String] = []
 	if spawn_marker == null:
 		errors.append("PlayerSpawn 노드 누락")
-	if exit_node == null:
+	if exit_node == null and bool((stage_data.get("exit", {}) as Dictionary).get("has_exit", true)):
 		errors.append("ExitTrigger 노드 누락")
 	if solid_blocks.is_empty():
 		errors.append("3D 충돌 지오메트리 없음")
