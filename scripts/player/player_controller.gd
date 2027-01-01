@@ -10,6 +10,7 @@ extends CharacterBody3D
 ## - F1 개발자 모드 노클립(noclip_enabled) 및 무적(god_mode) 지원
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
+const InputLookMathRef = preload("res://scripts/core/input_look_math.gd")
 
 signal scale_changed(new_scale: float, physics: Dictionary)
 signal jumped()
@@ -262,11 +263,21 @@ func apply_look_delta(delta_x: float, delta_y: float, is_touch := false) -> void
 		_smooth_dy = lerpf(_smooth_dy, dy, 0.45)
 		dx = _smooth_dx
 		dy = _smooth_dy
-	var sens := touch_sensitivity if is_touch else mouse_sensitivity
-	var scale_factor := 0.0085 if is_touch else 0.009
-	yaw -= dx * sens * scale_factor
 	var y_sign := 1.0 if invert_y else -1.0
-	pitch = clampf(pitch + dy * sens * scale_factor * y_sign, deg_to_rad(-89.0), deg_to_rad(89.0))
+	var k := 0.0
+	if is_touch:
+		# v1.6.0: 터치 델타는 화면 픽셀(screen_relative) 기준 · 화면 폭 비례 감도(해상도 무관)
+		# — 0.35 감도에서 화면 가로 전체 스와이프 = 270°
+		var vp_w := 0.0
+		if is_inside_tree() and get_viewport() != null:
+			vp_w = get_viewport().get_visible_rect().size.x
+		var sw := InputLookMathRef.resolve_touch_screen_width(vp_w)
+		k = InputLookMathRef.touch_radians_per_screen_pixel(touch_sensitivity, sw)
+	else:
+		# 마우스 경로는 기존 그대로 (콘텐츠 픽셀 기준 0.009 rad/px × mouse_sensitivity)
+		k = mouse_sensitivity * 0.009
+	yaw -= dx * k
+	pitch = clampf(pitch + dy * k * y_sign, deg_to_rad(-89.0), deg_to_rad(89.0))
 	_apply_camera_rotation()
 
 

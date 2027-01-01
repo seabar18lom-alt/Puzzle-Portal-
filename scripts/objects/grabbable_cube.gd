@@ -5,8 +5,11 @@ extends RigidBody3D
 ## - 회수 기준 = '원래 크기': origin_kind == "inventory_item"만 original_scale로 축소 시 인벤토리 회수 가능.
 ## - 무거운 대형 기물(origin_kind == "heavy_prop"): 줄여도 회수·밀기·들기 불가, 바닥/벽/기울임 포탈로 낙하 이동 가능.
 ## - 형태별 마찰: 상자(cube)는 높은 슬라이딩 마찰로 금방 정지, 공(sphere)은 낮은 구름 마찰로 훨씬 멀리 굴러감.
+## - v1.6.0: 시각 재질을 셰이더 재질(PropClipMaterial)로 바꿔, 포탈을 통과할 때 출구 평면 뒤(벽 속)에 걸친
+##   부분이 포탈 뷰에서 잘리게 했다(메인 화면은 그대로). 외형 값은 StandardMaterial3D 시절과 동일.
 
 const PortalMathRef = preload("res://scripts/portal/portal_math.gd")
+const PropClipMaterialRef = preload("res://scripts/objects/prop_clip_material.gd")
 
 signal scale_changed(new_scale: float, mass_kg: float)
 
@@ -25,17 +28,18 @@ var inventory_item_meta: Dictionary = {}
 
 var _mesh_inst: MeshInstance3D
 var _col_shape: CollisionShape3D
-var _mat: StandardMaterial3D
+var _mat: ShaderMaterial
 ## v1.3.0 비주얼 패스 — 베벨 크레이트/테크 오브 모델
 var _visual_root: Node3D
 var _trim_inst: MeshInstance3D
 var _glow_inst: MeshInstance3D
-var _trim_mat: StandardMaterial3D
-var _glow_mat: StandardMaterial3D
+var _trim_mat: ShaderMaterial
+var _glow_mat: ShaderMaterial
 var _glow_pulse: float = 0.0
 
 
 func _ready() -> void:
+	add_to_group(PropClipMaterialRef.PORTAL_CLIP_OBJECT_GROUP)
 	collision_layer = 4
 	collision_mask = 1 | 2 | 4
 	can_sleep = false
@@ -117,9 +121,9 @@ func _build_visuals() -> void:
 	_visual_root.name = "CubeVisualRoot"
 	add_child(_visual_root)
 
-	_mat = StandardMaterial3D.new()
-	_trim_mat = StandardMaterial3D.new()
-	_glow_mat = StandardMaterial3D.new()
+	_mat = PropClipMaterialRef.make_lit_material()
+	_trim_mat = PropClipMaterialRef.make_lit_material()
+	_glow_mat = PropClipMaterialRef.make_glow_material()
 
 	_mesh_inst = MeshInstance3D.new()
 	_mesh_inst.name = "CubeMesh"
@@ -162,90 +166,96 @@ func _rebuild_visual_meshes() -> void:
 		_trim_inst.mesh = PropModelBuilder.build_crate_trim(style)
 		_glow_inst.mesh = PropModelBuilder.build_crate_glow(style)
 
+	# v1.6.0: 시각 재질은 ShaderMaterial(PropClipMaterial) — StandardMaterial3D 외형 값을 유니폼으로 옮겨 적는다.
+	# 공통 초기화 (트림: 금속 0.85 · 거칠기 0.35, 발광·림·클리어코트 꺼짐)
+	_mat.set_shader_parameter("albedo_color", Color(1.0, 1.0, 1.0))
+	_mat.set_shader_parameter("metallic", 0.0)
+	_mat.set_shader_parameter("roughness", 0.85)
+	_mat.set_shader_parameter("specular", 0.5)
+	_mat.set_shader_parameter("emission_color", Color(0.0, 0.0, 0.0))
+	_mat.set_shader_parameter("emission_energy", 0.0)
+	_mat.set_shader_parameter("rim_amount", 0.0)
+	_mat.set_shader_parameter("rim_tint", 0.6)
+	_mat.set_shader_parameter("clearcoat_amount", 0.0)
+	_mat.set_shader_parameter("clearcoat_roughness", 0.15)
+	_mat.set_shader_parameter("albedo_tex_mix", 0.0)
+	_mat.set_shader_parameter("uv1_scale", Vector3(1.0, 1.0, 1.0))
+	_mat.set_shader_parameter("normal_depth", 0.0)
+	_trim_mat.set_shader_parameter("albedo_color", Color(1.0, 1.0, 1.0))
+	_trim_mat.set_shader_parameter("metallic", 0.85)
+	_trim_mat.set_shader_parameter("roughness", 0.35)
+	_trim_mat.set_shader_parameter("specular", 0.5)
+	_trim_mat.set_shader_parameter("emission_color", Color(0.0, 0.0, 0.0))
+	_trim_mat.set_shader_parameter("emission_energy", 0.0)
+	_trim_mat.set_shader_parameter("rim_amount", 0.0)
+	_trim_mat.set_shader_parameter("clearcoat_amount", 0.0)
+	_glow_mat.set_shader_parameter("albedo_color", Color(1.0, 1.0, 1.0))
+	_glow_mat.set_shader_parameter("emission_color", Color(0.0, 0.0, 0.0))
+	_glow_mat.set_shader_parameter("emission_energy", 0.0)
+
 	# 본체 재질 — 무게 등급별 질감
-	_mat.roughness = 0.85
-	_mat.normal_enabled = false
-	_mat.albedo_texture = null
-	_mat.rim_enabled = false
-	_mat.clearcoat_enabled = false
-	_trim_mat.albedo_texture = null
-	_trim_mat.normal_enabled = false
-	_trim_mat.metallic = 0.8
-	_trim_mat.roughness = 0.35
-	_trm_setup(style)
-	# 본체 재질
 	if style == "heavy":
-		_mat.albedo_color = Color(0.20, 0.23, 0.30)
-		_mat.metallic = 0.90
-		_mat.roughness = 0.82
-		_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		_mat.set_shader_parameter("albedo_color", Color(0.20, 0.23, 0.30))
+		_mat.set_shader_parameter("metallic", 0.90)
+		_mat.set_shader_parameter("roughness", 0.82)
 		if ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg"):
-			_mat.albedo_texture = load("res://assets/textures/metalplates006_albedo.jpg")
-			_mat.uv1_scale = Vector3(0.9, 0.9, 0.9)
+			_mat.set_shader_parameter("albedo_tex", load("res://assets/textures/metalplates006_albedo.jpg"))
+			_mat.set_shader_parameter("albedo_tex_mix", 1.0)
+			_mat.set_shader_parameter("uv1_scale", Vector3(0.9, 0.9, 0.9))
 		if ResourceLoader.exists("res://assets/textures/metalplates006_normal.jpg"):
-			_mat.normal_enabled = true
-			_mat.normal_texture = load("res://assets/textures/metalplates006_normal.jpg")
-			_mat.normal_scale = 1.2
-		_mat.emission_enabled = true
-		_mat.emission = Color("#ff5566")
-		_mat.emission_energy_multiplier = 0.05
-		_trim_mat.albedo_color = Color(0.07, 0.08, 0.11)
-		_trim_mat.metallic = 0.92
-		_trim_mat.roughness = 0.30
-		_glow_mat.albedo_color = Color(0.95, 0.35, 0.42)
-		_glow_mat.emission = Color("#ff5566")
-		_glow_mat.emission_energy_multiplier = 1.9
-		_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			_mat.set_shader_parameter("normal_tex", load("res://assets/textures/metalplates006_normal.jpg"))
+			_mat.set_shader_parameter("normal_depth", 1.2)
+		_mat.set_shader_parameter("emission_color", Color("#ff5566"))
+		_mat.set_shader_parameter("emission_energy", 0.05)
+		_trim_mat.set_shader_parameter("albedo_color", Color(0.07, 0.08, 0.11))
+		_trim_mat.set_shader_parameter("metallic", 0.92)
+		_trim_mat.set_shader_parameter("roughness", 0.30)
+		_glow_mat.set_shader_parameter("albedo_color", Color(0.95, 0.35, 0.42))
+		_glow_mat.set_shader_parameter("emission_color", Color("#ff5566"))
+		_glow_mat.set_shader_parameter("emission_energy", 1.9)
 	elif style == "medium":
-		_mat.albedo_color = Color(0.52, 0.60, 0.76).lerp(item_color, 0.28)
-		_mat.metallic = 0.58
-		_mat.roughness = 0.42
-		_mat.emission_enabled = true
-		_mat.emission = item_color
-		_mat.emission_energy_multiplier = 0.16
-		_mat.rim_enabled = true
-		_mat.rim = 0.35
-		_mat.rim_tint = 0.6
-		_trim_mat.albedo_color = Color(0.11, 0.13, 0.18)
-		_trim_mat.metallic = 0.86
-		_trim_mat.roughness = 0.34
-		_glow_mat.albedo_color = item_color.lightened(0.35)
-		_glow_mat.emission = item_color
-		_glow_mat.emission_energy_multiplier = 1.7
-		_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_mat.set_shader_parameter("albedo_color", Color(0.52, 0.60, 0.76).lerp(item_color, 0.28))
+		_mat.set_shader_parameter("metallic", 0.58)
+		_mat.set_shader_parameter("roughness", 0.42)
+		_mat.set_shader_parameter("emission_color", item_color)
+		_mat.set_shader_parameter("emission_energy", 0.16)
+		_mat.set_shader_parameter("rim_amount", 0.35)
+		_mat.set_shader_parameter("rim_tint", 0.6)
+		_trim_mat.set_shader_parameter("albedo_color", Color(0.11, 0.13, 0.18))
+		_trim_mat.set_shader_parameter("metallic", 0.86)
+		_trim_mat.set_shader_parameter("roughness", 0.34)
+		_glow_mat.set_shader_parameter("albedo_color", item_color.lightened(0.35))
+		_glow_mat.set_shader_parameter("emission_color", item_color)
+		_glow_mat.set_shader_parameter("emission_energy", 1.7)
 	else:
 		# 경량 인벤토리 아이템 — 속 빈 밝은 플라스틱, 광택 + 은은한 자체 발광
-		_mat.albedo_color = item_color.lightened(0.22)
-		_mat.metallic = 0.05
-		_mat.roughness = 0.20
-		_mat.emission_enabled = true
-		_mat.emission = item_color
-		_mat.emission_energy_multiplier = 0.30
-		_mat.rim_enabled = true
-		_mat.rim = 0.55
-		_mat.rim_tint = 0.7
-		_mat.clearcoat_enabled = true
-		_mat.clearcoat = 0.6
-		_mat.clearcoat_roughness = 0.15
-		_trim_mat.albedo_color = item_color.lightened(0.48)
-		_trim_mat.metallic = 0.10
-		_trim_mat.roughness = 0.28
-		_trim_mat.emission_enabled = true
-		_trim_mat.emission = item_color
-		_trim_mat.emission_energy_multiplier = 0.18
-		_glow_mat.albedo_color = item_color.lightened(0.55)
-		_glow_mat.emission = item_color.lightened(0.25)
-		_glow_mat.emission_energy_multiplier = 1.35
-		_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_glow_mat.roughness = 0.25
+		_mat.set_shader_parameter("albedo_color", item_color.lightened(0.22))
+		_mat.set_shader_parameter("metallic", 0.05)
+		_mat.set_shader_parameter("roughness", 0.20)
+		_mat.set_shader_parameter("emission_color", item_color)
+		_mat.set_shader_parameter("emission_energy", 0.30)
+		_mat.set_shader_parameter("rim_amount", 0.55)
+		_mat.set_shader_parameter("rim_tint", 0.7)
+		_mat.set_shader_parameter("clearcoat_amount", 0.6)
+		_mat.set_shader_parameter("clearcoat_roughness", 0.15)
+		_trim_mat.set_shader_parameter("albedo_color", item_color.lightened(0.48))
+		_trim_mat.set_shader_parameter("metallic", 0.10)
+		_trim_mat.set_shader_parameter("roughness", 0.28)
+		_trim_mat.set_shader_parameter("emission_color", item_color)
+		_trim_mat.set_shader_parameter("emission_energy", 0.18)
+		_glow_mat.set_shader_parameter("albedo_color", item_color.lightened(0.55))
+		_glow_mat.set_shader_parameter("emission_color", item_color.lightened(0.25))
+		_glow_mat.set_shader_parameter("emission_energy", 1.35)
 	_apply_visual_scale()
 
 
-func _trm_setup(_style: String) -> void:
-	# 트림 재질 공통 초기화(스타일별 값은 위에서 덮어쓴다)
-	_trim_mat.metallic = 0.85
-	_trim_mat.roughness = 0.35
-	_trim_mat.emission_enabled = false
+## v1.6.0: PortalManager가 출구 평면 클리핑 평면을 채울 기물 시각 재질 목록.
+func get_portal_clip_materials() -> Array[ShaderMaterial]:
+	var mats: Array[ShaderMaterial] = []
+	for m in [_mat, _trim_mat, _glow_mat]:
+		if m != null:
+			mats.append(m)
+	return mats
 
 
 func _apply_visual_scale() -> void:
@@ -356,7 +366,7 @@ func _physics_process(delta: float) -> void:
 		reset_to_spawn()
 	if _glow_mat != null and _mass_style() == "heavy":
 		_glow_pulse += delta
-		_glow_mat.emission_energy_multiplier = 1.8 + 0.45 * sin(_glow_pulse * 4.2)
+		_glow_mat.set_shader_parameter("emission_energy", 1.8 + 0.45 * sin(_glow_pulse * 4.2))
 
 
 func get_portal_state() -> Dictionary:

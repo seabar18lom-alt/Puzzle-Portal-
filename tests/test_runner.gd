@@ -23,6 +23,9 @@ const PresetLibraryRef = preload("res://scripts/editor/preset_library.gd")
 const CrashReporterScript = preload("res://scripts/core/crash_reporter.gd")
 const SkillTreeRef = preload("res://scripts/core/skill_tree.gd")
 const InventoryRef = preload("res://scripts/core/player_inventory.gd")
+const InputLookMathRef = preload("res://scripts/core/input_look_math.gd")
+const PropClipMaterialRef = preload("res://scripts/objects/prop_clip_material.gd")
+const TouchControlsRef = preload("res://scripts/ui/touch_controls.gd")
 
 var passed: int = 0
 var failed: int = 0
@@ -39,7 +42,7 @@ func _run_all() -> void:
 	var global_cr := root.get_node_or_null("CrashReporter")
 	if global_cr != null and global_cr.has_method("dismiss_crash_notice"):
 		global_cr.dismiss_crash_notice()
-	print("=== 포탈 크기 퍼즐 v1.5.0 (창작 빈 블록 초원·1m 블록 쌓기/드래그·홀드 충전 투척·앉아서 작은 포탈 통과·큐브 위 이동 수정) — 헤드리스 자동 테스트 ===")
+	print("=== 포탈 크기 퍼즐 v1.6.0 (모바일 터치 시점 screen_relative·스틱 DYNAMIC/FOLLOWING·포탈 출구 평면 기물 클립) — 헤드리스 자동 테스트 ===")
 	_test_portal_math_basis_and_fit()
 	_test_scale_ratio_and_physics_formulas()
 	_test_momentum_roll_gravity_and_subviewport_camera()
@@ -68,6 +71,7 @@ func _run_all() -> void:
 	await _test_v130_systems()
 	await _test_v140_studio_presets()
 	await _test_v150_block_stacking_throw_crouch()
+	await _test_v160_mobile_controls_and_prop_exit_clip()
 	_cleanup()
 	await process_frame
 	if global_cr != null and global_cr.has_method("mark_clean_shutdown"):
@@ -3452,12 +3456,17 @@ func _test_v130_prop_models() -> void:
 	})
 	await process_frame
 	check(light_cube._mass_style() == "light" and light_sphere._mass_style() == "light" and heavy_cube._mass_style() == "heavy" and cube._mass_style() == "medium", "무게 등급 매핑: 0.20~0.25kg→light · 10kg→medium · 50kg heavy_prop→heavy")
-	check(light_cube._mat.metallic < 0.2 and light_cube._mat.albedo_color.get_luminance() > 0.55 and heavy_cube._mat.metallic > 0.8 and cube._mat.metallic > 0.4, "가벼운 것=밝은 플라스틱(금속<0.2) · 중량=금속(금속>0.8) 재질 구분")
+	# v1.6.0: 기물 재질이 ShaderMaterial로 바뀌어 외형 값은 셰이더 파라미터로 읽는다(값은 StandardMaterial3D 시절과 동일)
+	var l_met := float(light_cube._mat.get_shader_parameter("metallic"))
+	var l_alb: Color = light_cube._mat.get_shader_parameter("albedo_color")
+	var h_met := float(heavy_cube._mat.get_shader_parameter("metallic"))
+	var m_met := float(cube._mat.get_shader_parameter("metallic"))
+	check(l_met < 0.2 and l_alb.get_luminance() > 0.55 and h_met > 0.8 and m_met > 0.4, "가벼운 것=밝은 플라스틱(금속<0.2) · 중량=금속(금속>0.8) 재질 구분")
 	check(light_sphere._mesh_inst.mesh is SphereMesh and light_sphere._trim_inst.mesh is ArrayMesh and light_sphere._glow_inst.mesh is ArrayMesh, "구형 아이템: 구 메시 본체 + 오브 벨트/링 트림 + 발광 메시")
 	var sph_col: SphereShape3D = light_sphere._col_shape.shape
 	check(absf(sph_col.radius - 0.85 * 0.35 * 0.5) < 0.001 and absf(light_sphere.mass - 0.20) < 0.001, "경량 구 충돌 반지름 0.14875m · 질량 0.20kg 계약 유지")
-	var heavy_glow: Color = heavy_cube._glow_mat.emission
-	var light_glow: Color = light_cube._glow_mat.emission
+	var heavy_glow: Color = heavy_cube._glow_mat.get_shader_parameter("emission_color")
+	var light_glow: Color = light_cube._glow_mat.get_shader_parameter("emission_color")
 	check(heavy_glow.r > heavy_glow.b and light_glow.b > light_glow.r, "무게 구분 발광색: 중량=붉은 코어 · 경량=시안 액센트", "heavy=%s light=%s" % [heavy_glow, light_glow])
 	# 무게가 바뀌어도(재설정 없음) 스타일은 base_mass 기준 — 질량 계약 불변 확인
 	check(absf(heavy_cube.mass - 50.0) < 0.001 and absf(light_cube.mass - 0.25) < 0.001 and heavy_cube.can_grab() == false, "무게·집기 가능 계약 유지(50kg 집기 불가 · 0.25kg 가능)")
@@ -4406,4 +4415,400 @@ func _test_v150_block_stacking_throw_crouch() -> void:
 	check(not p7.begin_throw_charge() and p7.held_cube == null and not cube7.is_held and not p7.is_throw_charging(), "예외: 발밑에 깔고 선 기물로 던지기 충전 시도 → 던지지 않고 내려놓음")
 	check(cube7.linear_velocity.length() < 1.5, "예외: 던져지지 않음 (큐브 속도 거의 0)")
 	_cleanup()
+
+
+# ── 29. v1.6.0 모바일 시점 screen_relative · 스틱 DYNAMIC+FOLLOWING · 포탈 출구 평면 기물 클립 ──
+
+func _test_v160_mobile_controls_and_prop_exit_clip() -> void:
+	section("29. v1.6.0 모바일 시점 screen_relative · 스틱 DYNAMIC+FOLLOWING · 포탈 출구 평면 기물 클립")
+	_test_v160_touch_look_formula()
+	await _test_v160_touch_look_player_and_editor()
+	_test_v160_stick_remap_logic()
+	await _test_v160_stick_and_look_touch_events()
+	await _test_v160_portal_cam_cull_mask_and_prop_clip()
+
+
+func _test_v160_touch_look_formula() -> void:
+	print("  [29-1] 터치 시점 감도 공식 — 화면 폭 비례(해상도 무관) · 0.35에서 화면 폭 전체 = 270°")
+	var k2400: float = InputLookMathRef.touch_radians_per_screen_pixel(0.35, 2400.0)
+	var k1200: float = InputLookMathRef.touch_radians_per_screen_pixel(0.35, 1200.0)
+	check(absf(k2400 * 2400.0 - deg_to_rad(270.0)) < 0.0001, "[정상] 기본 감도 0.35 · 2400px 화면 폭 전체 스와이프 = 정확히 270°", "rad=%.5f" % (k2400 * 2400.0))
+	check(absf(k2400 * 240.0 - deg_to_rad(27.0)) < 0.0002 and absf(k1200 * 480.0 - deg_to_rad(108.0)) < 0.0002, "[정상] 같은 비율 스와이프 = 같은 각도: 2400px의 10%(240px)=27° · 1200px의 40%(480px)=108°", "a=%.4f b=%.4f" % [rad_to_deg(k2400 * 240.0), rad_to_deg(k1200 * 480.0)])
+	check(absf(k1200 - k2400 * 2.0) < 0.000001, "[정상] 픽셀당 각도는 화면 폭에 반비례(1200px = 2400px의 2배)")
+	check(absf(InputLookMathRef.touch_radians_per_screen_pixel(0.70, 2400.0) - k2400 * 2.0) < 0.000001, "[정상] 터치 감도 슬라이더 2배(0.70) → 픽셀당 회전 2배")
+	check(absf(InputLookMathRef.touch_radians_per_screen_pixel(0.175, 2400.0) - k2400 * 0.5) < 0.000001, "[정상] 터치 감도 절반(0.175) → 픽셀당 회전 절반")
+	check(absf(InputLookMathRef.touch_radians_per_screen_pixel(0.35, 0.0) * 1280.0 - deg_to_rad(270.0)) < 0.0001, "[예외] 화면 폭 0(미지원) → 1280px 폴백으로 270°/폭 유지")
+	check(absf(InputLookMathRef.resolve_touch_screen_width(720.0) - 720.0) < 0.001, "[예외] 헤드리스: 실제 화면 폭 0 → 뷰포트 폭(720) 폴백")
+	var tc_src := FileAccess.get_file_as_string("res://scripts/ui/touch_controls.gd")
+	var ei_src := FileAccess.get_file_as_string("res://scripts/ui/editor_ui.gd")
+	check(tc_src.find("drag.screen_relative") >= 0 and tc_src.find("drag.relative") < 0, "TouchControls: 시점 드래그는 screen_relative만 사용 (drag.relative 0건)")
+	check(ei_src.find("drag.screen_relative") >= 0 and ei_src.find("drag.relative") < 0, "EditorUI: 창작 터치 시점 드래그도 screen_relative만 사용 (drag.relative 0건)")
+
+
+func _test_v160_touch_look_player_and_editor() -> void:
+	print("  [29-2] 플레이어·창작 에디터 apply_look_delta 터치 = 화면 폭 비례 · 마우스 경로는 기존 그대로")
+	var spath := "user://t_v160_settings_look.cfg"
+	var rpath := "user://t_v160_records_look.cfg"
+	_fresh_file(spath)
+	_fresh_file(rpath)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = spath
+	game.records_path = rpath
+	_spawn(game)
+	await process_frame
+	game.settings.touch_mode = "on"
+	game.start_stage(1)
+	await process_frame
+	var player: PlayerController = game.player
+	var vp_w: float = player.get_viewport().get_visible_rect().size.x
+	var sw: float = InputLookMathRef.resolve_touch_screen_width(vp_w)
+	var k: float = InputLookMathRef.touch_radians_per_screen_pixel(0.35, sw)
+	# 플레이어 터치: 40px 오른쪽(-yaw), 10px 위(pitch +10k, invert_y=false)
+	player.touch_sensitivity = 0.35
+	player.invert_y = false
+	player.yaw = 0.0
+	player.pitch = 0.0
+	player.apply_look_delta(40.0, -10.0, true)
+	check(absf((player.yaw + 40.0 * k)) < 0.0001 and absf(player.pitch - 10.0 * k) < 0.0001, "[정상] 플레이어 터치 40px 우드래그 → yaw -40k · 위 10px → pitch +10k (k=화면 폭 270° 기준)", "yaw=%.5f pitch=%.5f k=%.6f sw=%.0f" % [player.yaw, player.pitch, k, sw])
+	check(absf((player.yaw + 40.0 * k)) < 0.0001 and absf(40.0 * k - deg_to_rad(270.0) * 40.0 / sw) < 0.0001, "[정상] 40px = 화면 폭의 40/sw 비율 × 270°")
+	# 뒤집기(invert_y)
+	player.invert_y = true
+	player.pitch = 0.0
+	player.apply_look_delta(0.0, -10.0, true)
+	check(absf(player.pitch + 10.0 * k) < 0.0001, "[정상] invert_y 켜짐: 위 드래그 → pitch -10k")
+	player.invert_y = false
+	# 상한/하한 클램프 (±89°)
+	# 아래로 과도하게 드래그(dy>0, invert_y=false) → pitch 하한 -89° · 위로 과도하게 → 상한 +89°
+	player.pitch = 0.0
+	player.apply_look_delta(0.0, 1000000.0, true)
+	check(absf(player.pitch + deg_to_rad(89.0)) < 0.0001, "[예외] 과도한 아래 터치 드래그 → pitch 하한 -89° 클램프", "pitch=%.5f" % player.pitch)
+	player.apply_look_delta(0.0, -1000000.0, true)
+	check(absf(player.pitch - deg_to_rad(89.0)) < 0.0001, "[예외] 반대 방향 과도 드래그 → pitch 상한 +89° 클램프", "pitch=%.5f" % player.pitch)
+	# 마우스 경로는 기존 공식(0.009 rad/px × mouse_sensitivity) 유지
+	player.mouse_sensitivity = 0.25
+	player.yaw = 0.0
+	player.pitch = 0.0
+	player.apply_look_delta(40.0, -10.0, false)
+	check(absf((player.yaw + 40.0 * 0.25 * 0.009)) < 0.0001 and absf(player.pitch - 10.0 * 0.25 * 0.009) < 0.0001, "[정상] PC 마우스 경로는 기존 공식 그대로 (0.009 × mouse_sensitivity)")
+	# 기존 simulate_look_drag(40,-10) 신호 경로: 헤드리스 폴백 폭 기준 약 0.147 rad(1280px일 때)
+	player.touch_sensitivity = 0.35
+	player.yaw = 0.0
+	game.touch_ui.simulate_look_drag(Vector2(40.0, -10.0))
+	check(absf((player.yaw + 40.0 * k)) < 0.0001, "[정상] touch_ui.simulate_look_drag(40,-10) → 플레이어 yaw -40k (헤드리스 sw=%.0fpx → %.3f°)" % [sw, rad_to_deg(-40.0 * k)])
+
+	# 창작 에디터 터치 시점: 같은 공식 · 기본 감도 0.32는 0.35 기준 246.86°/폭
+	game.open_creative_mode(false)
+	await process_frame
+	var ed: CreativeEditor = game.editor
+	var ed_vp_w: float = ed.get_viewport().get_visible_rect().size.x
+	var ed_sw: float = InputLookMathRef.resolve_touch_screen_width(ed_vp_w)
+	ed.touch_sensitivity = 0.35
+	ed.invert_y = false
+	ed.yaw = 0.0
+	ed.pitch = 0.0
+	ed.apply_look_delta(40.0, -10.0, true)
+	var ed_k: float = InputLookMathRef.touch_radians_per_screen_pixel(0.35, ed_sw)
+	check(absf((ed.yaw + 40.0 * ed_k)) < 0.0001 and absf(ed.pitch - 10.0 * ed_k) < 0.0001, "[정상] 창작 에디터 터치 40px → yaw -40k · pitch +10k (플레이어와 같은 화면 폭 공식)")
+	ed.touch_sensitivity = 0.32
+	ed.yaw = 0.0
+	ed.apply_look_delta(40.0, 0.0, true)
+	var ed_k32: float = InputLookMathRef.touch_radians_per_screen_pixel(0.32, ed_sw)
+	check(absf((ed.yaw + 40.0 * ed_k32)) < 0.0001 and absf(ed_k32 / ed_k - 0.32 / 0.35) < 0.0001, "[정상] 에디터 기본 감도 0.32 → 0.35 대비 0.32/0.35 배율 유지")
+	ed.pitch = 0.0
+	ed.apply_look_delta(0.0, -1000000.0, true)
+	check(absf(ed.pitch - deg_to_rad(86.0)) < 0.0001, "[예외] 에디터 과도한 위 터치 드래그 → pitch 상한 +86° 클램프", "pitch=%.5f" % ed.pitch)
+	ed.apply_look_delta(0.0, 1000000.0, true)
+	check(absf(ed.pitch + deg_to_rad(86.0)) < 0.0001, "[예외] 에디터 과도한 아래 드래그 → pitch 하한 -86° 클램프", "pitch=%.5f" % ed.pitch)
+	ed.mouse_sensitivity = 0.22
+	ed.yaw = 0.0
+	ed.pitch = 0.0
+	ed.apply_look_delta(40.0, -10.0, false)
+	check(absf((ed.yaw + 40.0 * 0.22 * 0.009)) < 0.0001, "[정상] 에디터 PC 마우스 경로는 기존 공식 그대로")
+	_cleanup()
+	await process_frame
+
+
+func _test_v160_stick_remap_logic() -> void:
+	print("  [29-3] 스틱 데드존 0.12 재매핑 — 순수 함수 경계값")
+	check(TouchControlsRef.STICK_DEADZONE == 0.12, "데드존 상수 = 0.12")
+	check(TouchControlsRef.remap_stick_deadzone(Vector2(0.05, 0.0)).is_equal_approx(Vector2.ZERO), "[정상] 길이 0.05(데드존 안) → 이동 0")
+	check(TouchControlsRef.remap_stick_deadzone(Vector2(0.12, 0.0)).is_equal_approx(Vector2.ZERO), "[예외] 경계 0.12 정확히 → 이동 0")
+	check(TouchControlsRef.remap_stick_deadzone(Vector2(-0.11, 0.0)).is_equal_approx(Vector2.ZERO), "[정상] 왼쪽 0.11 → 이동 0")
+	var r56: Vector2 = TouchControlsRef.remap_stick_deadzone(Vector2(0.56, 0.0))
+	check(absf(r56.x - 0.5) < 0.0001 and absf(r56.y) < 0.0001, "[정상] 0.56 → (0.56-0.12)/(1-0.12) = 0.5")
+	check(absf(TouchControlsRef.remap_stick_deadzone(Vector2(0.0, -1.0)).y + 1.0) < 0.0001, "[정상] 길이 1 → 그대로 1 (방향 유지)")
+	check(TouchControlsRef.remap_stick_deadzone(Vector2(2.0, 0.0)).is_equal_approx(Vector2(1.0, 0.0)), "[예외] 길이 2 초과 입력도 1로 클램프")
+	var diag: Vector2 = TouchControlsRef.remap_stick_deadzone(Vector2(0.5, 0.5))
+	var diag_len: float = diag.length()
+	var expect_mag: float = (sqrt(0.5) - 0.12) / 0.88
+	check(absf(diag_len - expect_mag) < 0.0001 and absf(diag.normalized().x - 0.70710678) < 0.0001, "[정상] 대각선 (0.5,0.5): 방향 유지 · 길이만 재매핑(%.4f)" % expect_mag)
+	check(TouchControlsRef.remap_stick_deadzone(Vector2.ZERO).is_equal_approx(Vector2.ZERO), "[예외] 영벡터 → 0 (NaN 없음)")
+
+
+func _test_v160_stick_and_look_touch_events() -> void:
+	print("  [29-4] 실제 터치 이벤트: DYNAMIC 원점 · 데드존 · FOLLOWING · 손 뗌 복귀 · screen_relative 시점")
+	var spath := "user://t_v160_settings_touch.cfg"
+	var rpath := "user://t_v160_records_touch.cfg"
+	_fresh_file(spath)
+	_fresh_file(rpath)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = spath
+	game.records_path = rpath
+	_spawn(game)
+	await process_frame
+	game.settings.touch_mode = "on"
+	game.start_stage(1)
+	await process_frame
+	var touch: TouchControls = game.touch_ui
+	var player: PlayerController = game.player
+	check(touch.visible, "터치 모드 켜짐 → TouchControls 표시")
+	var vp_size: Vector2 = touch.get_viewport_rect().size
+	var home: Vector2 = Vector2(maxf(120.0, vp_size.x * 0.12), vp_size.y - 165.0)
+
+	# 0) simulate_stick도 같은 데드존 재매핑을 탄다
+	touch.simulate_stick(Vector2(0.05, 0.0))
+	check(touch.stick_vector.is_equal_approx(Vector2.ZERO) and player.get_move_input_vector().length() < 0.001, "[정상] simulate_stick(0.05) → 이동 0 · 플레이어 virtual_move 0")
+	touch.simulate_stick(Vector2(0.56, 0.0))
+	check(absf(touch.stick_vector.x - 0.5) < 0.001 and absf(player.get_move_input_vector().x - 0.5) < 0.001, "[정상] simulate_stick(0.56) → 0.5 재매핑이 플레이어 입력에 반영")
+	touch.simulate_stick(Vector2.ZERO)
+
+	# 1) DYNAMIC: 왼쪽 화면 누른 자리가 원점 · 누른 순간 이동 0
+	var press_pos := Vector2(200.0, vp_size.y - 250.0)
+	var ev_down := InputEventScreenTouch.new()
+	ev_down.index = 0
+	ev_down.pressed = true
+	ev_down.position = press_pos
+	touch._input(ev_down)
+	check(touch._stick_touch_idx == 0 and touch._stick_origin.is_equal_approx(press_pos), "[정상] DYNAMIC: 누른 자리 %s가 스틱 원점 (고정 홈 %s 아님)" % [str(press_pos), str(home)])
+	check(touch._stick_origin.distance_to(home) > 20.0, "[정상] 원점이 기본 홈 위치가 아니라 누른 자리(동적 스틱)")
+	check(touch.stick_vector.is_equal_approx(Vector2.ZERO) and player.get_move_input_vector().length() < 0.001, "[정상] 누른 순간 이동 벡터 0 — 예전 고정 원점처럼 그 방향으로 튀지 않음")
+
+	# 2) 데드존: 반지름의 6%(4px) 흔들림 → 0
+	var drag := InputEventScreenDrag.new()
+	drag.index = 0
+	drag.position = press_pos + Vector2(4.0, 0.0)
+	touch._input(drag)
+	check(touch.stick_vector.is_equal_approx(Vector2.ZERO) and player.get_move_input_vector().length() < 0.001, "[정상] 미세 흔들림 4px(반지름 5.9%) → 데드존 → 이동 0")
+	# 3) 반지름(68px) 안쪽: 원점 유지 · 0.56*68=38.08px → 0.5
+	drag.position = press_pos + Vector2(0.56 * touch._stick_radius, 0.0)
+	touch._input(drag)
+	check(absf(touch.stick_vector.x - 0.5) < 0.001 and touch._stick_origin.is_equal_approx(press_pos), "[정상] 반지름 안쪽 38.08px 오른쪽 → 0.5 (원점 그대로)")
+	# 4) 반지름 경계: 68px → 1.0
+	drag.position = press_pos + Vector2(touch._stick_radius, 0.0)
+	touch._input(drag)
+	check(absf(touch.stick_vector.x - 1.0) < 0.001 and touch.stick_vector.length() <= 1.0001, "[예외] 반지름 경계 68px → (1,0) 길이 1")
+	# 5) FOLLOWING: 반지름 밖 240px → 원점이 (pos - dir*radius)로 따라오고 벡터는 길이 1 유지
+	var far_pos := press_pos + Vector2(240.0, 0.0)
+	drag.position = far_pos
+	touch._input(drag)
+	check(touch._stick_origin.is_equal_approx(far_pos - Vector2(touch._stick_radius, 0.0)) and absf(touch.stick_vector.x - 1.0) < 0.001, "[정상] FOLLOWING: 240px 오른쪽으로 밀면 원점이 손가락을 따라와 %s로 이동 · 벡터 (1,0) 유지" % str(far_pos - Vector2(touch._stick_radius, 0.0)))
+	check(touch._stick_knob_pos.length() <= touch._stick_radius + 0.001, "[정상] FOLLOWING 중 knob은 항상 반지름 테두리 안(%.1f ≤ 68)" % touch._stick_knob_pos.length())
+	# 6) 대각선으로 크게 밀기 → 방향은 대각선 · 길이 1
+	var origin_before: Vector2 = touch._stick_origin
+	var diag_pos: Vector2 = origin_before + Vector2(0.6, 0.8) * 100.0
+	drag.position = diag_pos
+	touch._input(drag)
+	check(absf(touch.stick_vector.x - 0.6) < 0.01 and absf(touch.stick_vector.y - 0.8) < 0.01 and absf(touch.stick_vector.length() - 1.0) < 0.001, "[정상] 대각선으로 100px 밀면 방향 (0.6,0.8) · 길이 1 유지", str(touch.stick_vector))
+	# 7) 손을 떼면 홈 위치 복귀 · 이동 0
+	var ev_up := InputEventScreenTouch.new()
+	ev_up.index = 0
+	ev_up.pressed = false
+	ev_up.position = diag_pos
+	touch._input(ev_up)
+	check(touch._stick_touch_idx == -1 and touch.stick_vector.is_equal_approx(Vector2.ZERO) and touch._stick_origin.is_equal_approx(home), "[정상] 손을 떼면 기본 홈 위치 %s로 복귀 · 이동 0" % str(home))
+
+	# 8) 우측 드래그 시점: 드래그 이벤트의 screen_relative만 쓴다(relative=100, screen_relative=40,-10을 서로 다르게 넣어 구분)
+	var look_press := InputEventScreenTouch.new()
+	look_press.index = 1
+	look_press.pressed = true
+	look_press.position = Vector2(vp_size.x * 0.62, 160.0)
+	touch._input(look_press)
+	check(touch._look_touch_idx == 1, "[정상] 오른쪽 62% 지점 터치 → 시점 드래그 터치로 인식")
+	player.touch_sensitivity = 0.35
+	player.invert_y = false
+	player.yaw = 0.0
+	player.pitch = 0.0
+	var look_drag := InputEventScreenDrag.new()
+	look_drag.index = 1
+	look_drag.position = Vector2(vp_size.x * 0.62 + 40.0, 160.0 - 10.0)
+	look_drag.relative = Vector2(100.0, -30.0)
+	look_drag.screen_relative = Vector2(40.0, -10.0)
+	touch._input(look_drag)
+	var k: float = InputLookMathRef.touch_radians_per_screen_pixel(0.35, InputLookMathRef.resolve_touch_screen_width(vp_size.x))
+	check(absf((player.yaw + 40.0 * k)) < 0.0001 and absf(player.pitch - 10.0 * k) < 0.0001, "[정상] 우측 드래그 → screen_relative(40,-10) 기준 회전 (relative 100,-30 무시)", "yaw=%.5f pitch=%.5f exp=%.5f" % [player.yaw, player.pitch, -40.0 * k])
+	check(absf((player.yaw + 100.0 * k)) > 0.05, "[예외] relative를 썼다면 나왔을 각도(%.4f)와 다름 — screen_relative 사용 확정" % (-100.0 * k))
+	var look_up := InputEventScreenTouch.new()
+	look_up.index = 1
+	look_up.pressed = false
+	look_up.position = look_drag.position
+	touch._input(look_up)
+	check(touch._look_touch_idx == -1, "[정상] 시점 터치 손 뗌 → 상태 해제")
+	_cleanup()
+	await process_frame
+
+
+func _test_v160_portal_cam_cull_mask_and_prop_clip() -> void:
+	print("  [29-5] 포탈 카메라 cull_mask 0xFFFFD(레이어 2만 제외) · 기물 재질 출구 평면 클립")
+	var spath := "user://t_v160_settings_clip.cfg"
+	var rpath := "user://t_v160_records_clip.cfg"
+	_fresh_file(spath)
+	_fresh_file(rpath)
+	var game: Node = load("res://main.tscn").instantiate()
+	game.settings_path = spath
+	game.records_path = rpath
+	_spawn(game)
+	await process_frame
+	game.start_stage(4)
+	await process_frame
+	var chamber: ChamberBuilder = game.chamber
+	var cube: GrabbableCube = chamber.spawn_dynamic_prop({
+		"id": "t160_clip_cube", "name": "v1.6 클립 큐브", "shape": "cube", "mass": 10.0,
+		"original_scale": 1.0, "scale": 1.0, "color": "#3ec8ff", "origin_kind": "world_prop",
+		"pos": Vector3(0.0, 1.0, -1.0),
+	})
+	var heavy: GrabbableCube = chamber.spawn_dynamic_prop({
+		"id": "t160_clip_heavy", "name": "v1.6 클립 중량", "shape": "cube", "mass": 50.0,
+		"original_scale": 1.0, "scale": 1.0, "color": "#ff6b7a", "origin_kind": "heavy_prop",
+		"pos": Vector3(-1.5, 1.0, -1.0),
+	})
+	var light: GrabbableCube = chamber.spawn_dynamic_prop({
+		"id": "t160_clip_light", "name": "v1.6 클립 경량", "shape": "sphere", "mass": 0.25,
+		"original_scale": 0.35, "scale": 0.35, "color": "#3ec8ff", "origin_kind": "inventory_item",
+		"pos": Vector3(1.5, 1.0, -1.0),
+	})
+	await process_frame
+
+	# (1) 기물 시각 재질 = ShaderMaterial 3종 + 그룹 등록
+	check(cube._mat is ShaderMaterial and cube._trim_mat is ShaderMaterial and cube._glow_mat is ShaderMaterial, "[정상] 기물 본체·트림·발광 재질이 모두 ShaderMaterial")
+	check(cube._mesh_inst.material_override == cube._mat and cube._trim_inst.material_override == cube._trim_mat and cube._glow_inst.material_override == cube._glow_mat, "[정상] 메시 3개가 각 재질을 material_override로 사용")
+	check(cube.is_in_group(PropClipMaterialRef.PORTAL_CLIP_OBJECT_GROUP) and cube.is_in_group(game.portal_mgr.PORTAL_CLIP_OBJECT_GROUP) and PropClipMaterialRef.PORTAL_CLIP_OBJECT_GROUP == "portal_clip_objects", "[정상] 기물이 portal_clip_objects 그룹에 등록 (매니저 상수와 동일)")
+	check(cube.get_portal_clip_materials().size() == 3, "[정상] get_portal_clip_materials() = 본체·트림·발광 3종")
+
+	# (2) 셰이더 코드·유니폼 — 블록과 같은 평면 클립 규칙
+	var lit_code: String = cube._mat.shader.code
+	var glow_code: String = cube._glow_mat.shader.code
+	var need := ["portal_clip_count", "portal_clip_plane0", "portal_clip_plane1", "portal_clip_cam_eps", "portal_clip_frag_eps"]
+	var lit_names: Array = []
+	for u in cube._mat.shader.get_shader_uniform_list():
+		lit_names.append(str(u["name"]))
+	var glow_names: Array = []
+	for u in cube._glow_mat.shader.get_shader_uniform_list():
+		glow_names.append(str(u["name"]))
+	var lit_has_all := true
+	var glow_has_all := true
+	for nm in need:
+		if not lit_names.has(nm):
+			lit_has_all = false
+		if not glow_names.has(nm):
+			glow_has_all = false
+	check(lit_has_all and glow_has_all, "[정상] 기물 본체·발광 셰이더가 클리핑 유니폼 5개를 정상 파싱(유니폼 목록 포함)", "lit=%d glow=%d" % [lit_names.size(), glow_names.size()])
+	check(lit_code.find("portal_clip_discard(wpos, cam_pos, CAMERA_VISIBLE_LAYERS)") >= 0 and lit_code.find("discard;") >= 0 and glow_code.find("portal_clip_discard(wpos, cam_pos, CAMERA_VISIBLE_LAYERS)") >= 0 and glow_code.find("discard;") >= 0, "[정상] 기물 프래그먼트가 평면 뒤에서 discard")
+	check(lit_code.find("(cam_layers & 2u) == 0u") >= 0 and glow_code.find("(cam_layers & 2u) == 0u") >= 0 and lit_code.find("dot(cam_pos, portal_clip_plane0.xyz)") >= 0 and glow_code.find("portal_clip_count > 1") >= 0 and lit_code.find("INV_VIEW_MATRIX * vec4(VERTEX, 1.0)") >= 0, "[정상] '포탈 카메라(레이어 2 제외) && 카메라가 평면 뒤 && 조각이 평면 뒤'일 때만 잘라냄(출구 평면 2개)")
+	check(lit_code.find("ALBEDO = albedo_color.rgb * mix(vec3(1.0), texture(albedo_tex, uv).rgb, albedo_tex_mix)") >= 0 and glow_code.find("render_mode unshaded") >= 0, "[정상] 외형 셰이더: 본체 알베도·텍스처 유지 · 발광 코어는 unshaded")
+
+	# (3) 외형 값(StandardMaterial3D 시절과 동일) — 셰이더 파라미터로 확인
+	var med_met := float(cube._mat.get_shader_parameter("metallic"))
+	var med_alb: Color = cube._mat.get_shader_parameter("albedo_color")
+	var hvy_met := float(heavy._mat.get_shader_parameter("metallic"))
+	var lgt_met := float(light._mat.get_shader_parameter("metallic"))
+	var lgt_alb: Color = light._mat.get_shader_parameter("albedo_color")
+	check(absf(med_met - 0.58) < 0.01 and absf(hvy_met - 0.90) < 0.01 and absf(lgt_met - 0.05) < 0.01 and lgt_alb.get_luminance() > 0.55 and med_alb.get_luminance() < 0.8, "[정상] 무게 등급 재질 값 보존: 경량 금속 0.05·밝은 알베도 · 중량 0.90 · 중간 0.58", "light=%.2f heavy=%.2f med=%.2f" % [lgt_met, hvy_met, med_met])
+	check(absf(float(light._mat.get_shader_parameter("rim_amount")) - 0.55) < 0.01 and absf(float(light._mat.get_shader_parameter("clearcoat_amount")) - 0.6) < 0.01 and absf(float(cube._mat.get_shader_parameter("rim_amount")) - 0.35) < 0.01, "[정상] 경량 림 0.55·클리어코트 0.6 · 중간 림 0.35 보존")
+	var has_metal_tex := ResourceLoader.exists("res://assets/textures/metalplates006_albedo.jpg")
+	check((has_metal_tex and absf(float(heavy._mat.get_shader_parameter("albedo_tex_mix")) - 1.0) < 0.01 and absf(float(heavy._mat.get_shader_parameter("normal_depth")) - 1.2) < 0.01 and (heavy._mat.get_shader_parameter("albedo_tex") is Texture2D)) or not has_metal_tex, "[정상] 중량 기물: 금속 텍스처 알베도(1.0)·노멀맵(깊이 1.2) 유지")
+	check(is_zero_approx(float(cube._mat.get_shader_parameter("albedo_tex_mix"))) and is_zero_approx(float(cube._mat.get_shader_parameter("normal_depth"))), "[정상] 중간 기물: 텍스처·노멀맵 꺼짐(0) — 텍스처 없는 외형")
+	var heavy_glow_em: Color = heavy._glow_mat.get_shader_parameter("emission_color")
+	var light_glow_em: Color = light._glow_mat.get_shader_parameter("emission_color")
+	check(heavy_glow_em.r > heavy_glow_em.b and light_glow_em.b > light_glow_em.r and absf(float(light._glow_mat.get_shader_parameter("emission_energy")) - 1.35) < 0.01 and absf(float(cube._glow_mat.get_shader_parameter("emission_energy")) - 1.7) < 0.01, "[정상] 발광색·배율 보존: 중량 붉은 코어 · 경량 시안 1.35 · 중간 1.7")
+	# 중량 발광 맥동은 셰이더 파라미터 emission_energy로 갱신된다
+	heavy._glow_pulse = 0.0
+	heavy._physics_process(0.0)
+	check(absf(float(heavy._glow_mat.get_shader_parameter("emission_energy")) - 1.8) < 0.01, "[정상] 중량 발광 맥동: emission_energy 파라미터로 갱신(중심 1.8)")
+	heavy._glow_pulse = 0.0
+	heavy._physics_process(0.3742)
+	var pulse_val := float(heavy._glow_mat.get_shader_parameter("emission_energy"))
+	check(pulse_val > 1.7 and pulse_val <= 2.2501, "[예외] 맥동 상한 범위(1.35~2.25) 안에서 변함", "v=%.3f" % pulse_val)
+
+	# (4) 포탈 없음: 클리핑 꺼짐(count 0) · 기본 평면은 먼 평면
+	var all_off := true
+	for m in cube.get_portal_clip_materials():
+		if int(m.get_shader_parameter("portal_clip_count")) != 0:
+			all_off = false
+		var pl0: Vector4 = m.get_shader_parameter("portal_clip_plane0")
+		if not pl0.is_equal_approx(Vector4(0.0, 0.0, 1.0, 1000000.0)):
+			all_off = false
+		if absf(float(m.get_shader_parameter("portal_clip_cam_eps")) - PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON) > 0.0001 or absf(float(m.get_shader_parameter("portal_clip_frag_eps")) - PortalMathRef.PORTAL_CLIP_PLANE_EPSILON) > 0.0001:
+			all_off = false
+	check(all_off, "[정상] 포탈 없을 때 기물 재질: count 0 · 먼 평면 · 여유값 = 수학 상수(cam 0.001 · frag 0.005)")
+
+	# (5) 메인·에디터 카메라는 레이어 2를 보므로 기물 클립 조건이 절대 켜지지 않는다
+	check((game.player.camera.cull_mask & 2) != 0 and (game.editor.camera.cull_mask & 2) != 0, "[정상] 메인 플레이어·창작 에디터 카메라 cull_mask에 레이어 2 포함 → 기물 평면 클리핑 꺼짐(메인 화면 영향 0)")
+
+	# (6) 포탈 쌍 활성 → 기물 재질 3종 모두 count 2 · 두 출구 평면 · 여유값 동기화
+	var s_a: StaticBody3D = _find_wall_surface(chamber, Vector3(1, 0, 0))
+	var s_b: StaticBody3D = _find_wall_surface(chamber, Vector3(-1, 0, 0))
+	check(s_a != null and s_b != null, "재현 준비: 4번 스테이지 ±X 벽 포탈 가능 표면 존재")
+	var r1: Dictionary = game.portal_mgr.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	var r2: Dictionary = game.portal_mgr.try_place_from_hit(_face_hit(s_b, Vector3(-1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.ORANGE, 1.0)
+	check(bool(r1.get("valid", false)) and bool(r2.get("valid", false)) and game.portal_mgr.both_active(), "[정상] 양쪽 벽에 1.0x 포탈 2개 설치")
+	var bplane: Vector4 = game.portal_mgr.blue_portal.portal_clip_plane()
+	var oplane: Vector4 = game.portal_mgr.orange_portal.portal_clip_plane()
+	var all_props_synced := true
+	var bad_detail := ""
+	for m in cube.get_portal_clip_materials():
+		var cnt := int(m.get_shader_parameter("portal_clip_count"))
+		var p0: Vector4 = m.get_shader_parameter("portal_clip_plane0")
+		var p1: Vector4 = m.get_shader_parameter("portal_clip_plane1")
+		var pair_ok := (p0.is_equal_approx(bplane) and p1.is_equal_approx(oplane)) or (p0.is_equal_approx(oplane) and p1.is_equal_approx(bplane))
+		var eps_ok := absf(float(m.get_shader_parameter("portal_clip_cam_eps")) - PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON) < 0.0001 and absf(float(m.get_shader_parameter("portal_clip_frag_eps")) - PortalMathRef.PORTAL_CLIP_PLANE_EPSILON) < 0.0001
+		if cnt != 2 or not pair_ok or not eps_ok:
+			all_props_synced = false
+			bad_detail = "cnt=%d p0=%s p1=%s" % [cnt, str(p0), str(p1)]
+	check(all_props_synced, "[정상] 포탈 쌍 활성 → 기물 재질 3종(본체·트림·발광) 모두 count 2 · 출구 평면 2개 · 여유값 동기화", bad_detail)
+	check(int(heavy._mat.get_shader_parameter("portal_clip_count")) == 2 and int(light._glow_mat.get_shader_parameter("portal_clip_count")) == 2, "[정상] 다른 기물(중량·경량) 재질에도 같은 평면 동기화")
+
+	# (7) 포탈 활성 중 새로 생긴 기물도 다음 동기화에 count 2 적용
+	var late: GrabbableCube = chamber.spawn_dynamic_prop({
+		"id": "t160_clip_late", "name": "v1.6 늦게 생긴 큐브", "shape": "cube", "mass": 10.0,
+		"original_scale": 1.0, "scale": 1.0, "color": "#3ec8ff", "origin_kind": "world_prop",
+		"pos": Vector3(0.0, 3.0, -1.0),
+	})
+	await process_frame
+	# 새 기물이 생긴 직후에도 평면이 그대로면 캐시가 있어 자동 동기화는 다음 sync 호출에서 이뤄진다
+	game.portal_mgr.sync_clip_planes()
+	await process_frame
+	check(int(late._mat.get_shader_parameter("portal_clip_count")) == 2 and int(late._glow_mat.get_shader_parameter("portal_clip_count")) == 2, "[예외] 포탈 활성 중 새로 생긴 기물도 동기화 후 클립 평면 적용(count 2)")
+
+	# (8) 포탈 카메라 cull_mask = 0xFFFFD (레이어 2만 제외) — 레이어 3+ 물체도 포탈 너머에 보인다
+	check(PortalNodeRef.PORTAL_CAM_CULL_MASK == 0xFFFFD, "PortalNode.PORTAL_CAM_CULL_MASK 상수 = 0xFFFFD")
+	var pn: PortalNode = game.portal_mgr.blue_portal
+	var on: PortalNode = game.portal_mgr.orange_portal
+	pn.allow_headless_subviewport = true
+	on.allow_headless_subviewport = true
+	var sv1: bool = pn._ensure_subviewport()
+	var sv2: bool = on._ensure_subviewport()
+	check(sv1 and sv2 and pn._portal_cam != null and on._portal_cam != null, "[정상] 포탈 2개 SubViewport·_portal_cam 생성(헤드리스 허용 플래그)")
+	if pn._portal_cam != null and on._portal_cam != null:
+		var m: int = pn._portal_cam.cull_mask
+		check(m == 0xFFFFD and on._portal_cam.cull_mask == 0xFFFFD, "[정상] 포탈 카메라 cull_mask == 0xFFFFD (레이어 1 하드코딩 제거)", "mask=0x%X" % m)
+		check((m & 2) == 0 and (m & 1) != 0 and (m & 4) != 0 and (m & 8) != 0 and (m & 16) != 0, "[정상] 레이어 1·3·4·5는 보이고 레이어 2(포탈 비주얼)만 제외 → 레이어 3+ 물체·이펙트도 포탈 너머에 보임")
+		check((m & 2) == 0, "[정상] 포탈 카메라는 레이어 2 제외 → 블록·기물 클립 조건((CAMERA_VISIBLE_LAYERS & 2u) == 0u) 성립")
+
+	# (9) 포탈 1개 회수 → 클립 해제(count 0) · 다시 설치 → count 2 · clear_all → count 0
+	game.portal_mgr.withdraw_portal(PortalNodeRef.PortalColor.BLUE)
+	var off_after_withdraw := true
+	for m in cube.get_portal_clip_materials():
+		if int(m.get_shader_parameter("portal_clip_count")) != 0:
+			off_after_withdraw = false
+	check(off_after_withdraw, "[정상] 포탈 1개 회수 → 기물 재질 클립 해제(count 0)")
+	game.portal_mgr.try_place_from_hit(_face_hit(s_a, Vector3(1, 0, 0)), Vector3.UP, PortalNodeRef.PortalColor.BLUE, 1.0)
+	check(int(cube._mat.get_shader_parameter("portal_clip_count")) == 2, "[정상] 다시 설치 → 기물 재질 클립 재동기화(count 2)")
+	game.portal_mgr.clear_all()
+	var off_after_clear := true
+	for m in cube.get_portal_clip_materials():
+		if int(m.get_shader_parameter("portal_clip_count")) != 0:
+			off_after_clear = false
+	check(off_after_clear and int(heavy._glow_mat.get_shader_parameter("portal_clip_count")) == 0, "[정상] clear_all → 모든 기물 재질 클립 꺼짐(count 0)")
+	_cleanup()
+	await process_frame
 

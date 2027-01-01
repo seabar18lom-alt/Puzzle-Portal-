@@ -11,6 +11,7 @@ extends Node3D
 const SerializerRef = preload("res://scripts/editor/stage_serializer.gd")
 const ChamberBuilderRef = preload("res://scripts/levels/chamber_builder.gd")
 const PresetLibraryRef = preload("res://scripts/editor/preset_library.gd")
+const InputLookMathRef = preload("res://scripts/core/input_look_math.gd")
 
 signal doc_changed(doc: Dictionary)
 signal palette_changed(index: int, entry: Dictionary)
@@ -220,11 +221,19 @@ func snap_vector(v: Vector3) -> Vector3:
 
 
 func apply_look_delta(dx: float, dy: float, is_touch := false) -> void:
-	var sens := touch_sensitivity if is_touch else mouse_sensitivity
-	var mult := 0.0085 if is_touch else 0.009
-	yaw -= dx * sens * mult
 	var y_sign := 1.0 if invert_y else -1.0
-	pitch = clampf(pitch + dy * sens * mult * y_sign, deg_to_rad(-86.0), deg_to_rad(86.0))
+	var k := 0.0
+	if is_touch:
+		# v1.6.0: 터치 델타는 화면 픽셀(screen_relative) 기준 · 화면 폭 비례 감도(플레이어와 같은 공식)
+		var vp_w := 0.0
+		if is_inside_tree() and get_viewport() != null:
+			vp_w = get_viewport().get_visible_rect().size.x
+		var sw := InputLookMathRef.resolve_touch_screen_width(vp_w)
+		k = InputLookMathRef.touch_radians_per_screen_pixel(touch_sensitivity, sw)
+	else:
+		k = mouse_sensitivity * 0.009
+	yaw -= dx * k
+	pitch = clampf(pitch + dy * k * y_sign, deg_to_rad(-86.0), deg_to_rad(86.0))
 	_apply_camera_rotation()
 	_drag_aim_dirty = true
 

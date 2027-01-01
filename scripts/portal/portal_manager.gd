@@ -12,6 +12,8 @@ const UNIFIED_PORTAL_COLOR := Color("#3ec8ff")
 const NO_AIM_REASON := "해제할 포탈을 바라보고 Q를 누르세요"
 ## v1.2.3: 포탈 평면 클리핑 셰이더 유니폼을 받는 블록 그룹(ChamberBuilder가 모든 타일·카본 블록에 등록)
 const PORTAL_CLIP_BLOCK_GROUP := "portal_clip_blocks"
+## v1.6.0: 포탈을 통과하는 기물(큐브·구·중량 기물) 그룹 — GrabbableCube가 등록, 출구 평면 클립 재질을 넘겨준다
+const PORTAL_CLIP_OBJECT_GROUP := "portal_clip_objects"
 
 signal portal_placed(color: int, portal: PortalNode)
 signal portal_rejected(color: int, reason: String)
@@ -37,6 +39,9 @@ var _ghost_mesh: MeshInstance3D
 var _ghost_mat: StandardMaterial3D
 var _ghost_shader_mat: ShaderMaterial
 var last_ghost_nudged: bool = false
+## v1.6.0: 클립 평면 동기화 캐시 — 평면이 그대로면 이미 채운 재질은 다시 쓰지 않는다(신규 기물 재질만 채움)
+var _clip_sync_signature: String = ""
+var _clip_synced_materials: Dictionary = {}
 
 ## v1.3.0: 고스트 프리뷰 홀로그램 셰이더 — 프레임 테두리·모서리 브래킷·스캔라인·충전 게이지가 보인다.
 const GHOST_SHADER_CODE := """shader_type spatial;
@@ -448,9 +453,11 @@ func try_place_from_hit(hit: Dictionary, preferred_up: Vector3, color: int, desi
 
 
 ## v1.2.3: 활성 포탈 쌍의 출구 평면 2개를 모든 블록 셰이더에 전달한다.
-## 포탈 가상 카메라(SubViewport, cull_mask 1)가 출구 평면 뒤에 있을 때만 블록 셰이더가
+## 포탈 가상 카메라(SubViewport, cull_mask 0xFFFFD = 레이어 2 제외)가 출구 평면 뒤에 있을 때만 셰이더가
 ## 출구 평면보다 뒤에 있는 호스트 벽·인접 블록 프래그먼트를 discard한다(비스듬한 시선에서도 방을 자르지 않음).
-## 메인·에디터 카메라(cull_mask 1|2)는 레이어 2(포탈 비주얼)를 보므로 클리핑 대상에서 제외된다.
+## 메인·에디터 카메라(cull_mask에 레이어 2 포함)는 레이어 2(포탈 비주얼)를 보므로 클리핑 대상에서 제외된다.
+## v1.6.0: 같은 평면을 포탈을 통과하는 기물(큐브·구·중량 기물) 재질에도 전달한다 — 출구 평면 뒤(벽 속)에
+## 걸친 기물 조각이 포탈 뷰에 비치지 않고 평면에서 미끄러져 나오듯 보인다.
 func sync_clip_planes() -> void:
 	_sync_portal_clip_planes()
 
@@ -462,7 +469,13 @@ func _sync_portal_clip_planes() -> void:
 	if both_active():
 		planes.append(blue_portal.portal_clip_plane())
 		planes.append(orange_portal.portal_clip_plane())
+	var sig := _clip_planes_signature(planes)
+	var force := sig != _clip_sync_signature
+	if force:
+		_clip_sync_signature = sig
+	_prune_clip_material_cache()
 	var seen_materials: Dictionary = {}
+	# 1) 정적 블록(타일·카본) — 각 블록의 "Mesh" material_override
 	for node in get_tree().get_nodes_in_group(PORTAL_CLIP_BLOCK_GROUP):
 		if not is_instance_valid(node) or not (node is Node3D):
 			continue
@@ -472,15 +485,53 @@ func _sync_portal_clip_planes() -> void:
 		var mat := mesh.material_override as ShaderMaterial
 		if mat == null:
 			continue
-		var mid := mat.get_instance_id()
-		if seen_materials.has(mid):
+		_sync_clip_material(mat, planes, seen_materials, force)
+	# 2) v1.6.0: 포탈을 통과하는 기물 — 시각 재질 3종(본체·트림·발광)
+	for node in get_tree().get_nodes_in_group(PORTAL_CLIP_OBJECT_GROUP):
+		if not is_instance_valid(node) or not node.has_method("get_portal_clip_materials"):
 			continue
-		seen_materials[mid] = true
-		mat.set_shader_parameter("portal_clip_count", planes.size())
-		mat.set_shader_parameter("portal_clip_plane0", planes[0] if planes.size() > 0 else Vector4(0.0, 0.0, 1.0, 1000000.0))
-		mat.set_shader_parameter("portal_clip_plane1", planes[1] if planes.size() > 1 else Vector4(0.0, 0.0, 1.0, 1000000.0))
-		mat.set_shader_parameter("portal_clip_cam_eps", PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON)
-		mat.set_shader_parameter("portal_clip_frag_eps", PortalMathRef.PORTAL_CLIP_PLANE_EPSILON)
+		for m in node.get_portal_clip_materials():
+			var pmat := m as ShaderMaterial
+			if pmat == null:
+				continue
+			_sync_clip_material(pmat, planes, seen_materials, force)
+
+
+func _clip_planes_signature(planes: Array) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	parts.append(str(planes.size()))
+	for p in planes:
+		var v: Vector4 = p
+		parts.append("%.5f,%.5f,%.5f,%.5f" % [v.x, v.y, v.z, v.w])
+	return "|".join(parts)
+
+
+func _sync_clip_material(mat: ShaderMaterial, planes: Array, seen: Dictionary, force: bool) -> void:
+	var mid := mat.get_instance_id()
+	if seen.has(mid):
+		return
+	seen[mid] = true
+	if not force:
+		var ref = _clip_synced_materials.get(mid)
+		var prev: Variant = ref.get_ref() if ref is WeakRef else null
+		if prev != null and is_instance_valid(prev) and prev == mat:
+			return
+	_clip_synced_materials[mid] = weakref(mat)
+	mat.set_shader_parameter("portal_clip_count", planes.size())
+	mat.set_shader_parameter("portal_clip_plane0", planes[0] if planes.size() > 0 else Vector4(0.0, 0.0, 1.0, 1000000.0))
+	mat.set_shader_parameter("portal_clip_plane1", planes[1] if planes.size() > 1 else Vector4(0.0, 0.0, 1.0, 1000000.0))
+	mat.set_shader_parameter("portal_clip_cam_eps", PortalMathRef.PORTAL_CLIP_CAMERA_EPSILON)
+	mat.set_shader_parameter("portal_clip_frag_eps", PortalMathRef.PORTAL_CLIP_PLANE_EPSILON)
+
+
+func _prune_clip_material_cache() -> void:
+	if _clip_synced_materials.size() <= 512:
+		return
+	for k in _clip_synced_materials.keys():
+		var ref = _clip_synced_materials[k]
+		var obj: Variant = ref.get_ref() if ref is WeakRef else null
+		if obj == null:
+			_clip_synced_materials.erase(k)
 
 
 func update_portal_cameras(viewer_cam: Camera3D, delta := 0.016, current_fps := 60.0) -> void:

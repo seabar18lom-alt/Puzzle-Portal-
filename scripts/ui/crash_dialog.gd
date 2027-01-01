@@ -147,7 +147,7 @@ func _populate(summary: Dictionary, full_log: String) -> void:
 			str(summary.get("os", "")),
 			str(summary.get("model", "")),
 			str(summary.get("renderer", "")),
-			str(summary.get("app_version", "1.5.0")),
+			str(summary.get("app_version", "1.6.0")),
 		],
 		"마지막 단계: %s" % str(summary.get("last_step", "(기록 없음)")),
 		"에러 발췌: %s" % str(summary.get("error_excerpt", "(없음)")),

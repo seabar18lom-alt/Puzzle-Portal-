@@ -37,6 +37,10 @@ const APERTURE_MIN_VERTICAL_OVERLAP := 0.25
 ## v1.2.2: 포탈 SubViewport 환경은 항상 단색 배경(BG_COLOR) — HDRI(스튜디오 사진)는 환경광·반사에만 쓰고
 ##   포탈 너머 배경으로 스튜디오 장비(카메라 삼각대)가 보이지 않게 한다.
 const PORTAL_BG_COLOR := Color(0.03, 0.05, 0.09)
+## v1.6.0: 포탈 가상 카메라 cull_mask — 레이어 2(포탈 비주얼)만 빼고 모든 레이어(1, 3~20)를 본다.
+## 기존에는 레이어 1만 봐서 레이어 3+에 올린 물체·이펙트가 포탈 너머에서 사라졌다. 레이어 2가 빠져 있으므로
+## 블록·기물 셰이더의 평면 클리핑 조건((CAMERA_VISIBLE_LAYERS & 2u) == 0u)은 그대로 성립한다.
+const PORTAL_CAM_CULL_MASK := 0xFFFFD
 
 ## v1.2.1: 포탈 표면 셰이더 — 메시 UV(포탈 사각형에 화면 전체를 늘려 붙이던 방식) 대신
 ## 메인 화면의 SCREEN_UV로 SubViewport 텍스처를 샘플링해, 어떤 각도로 보더라도
@@ -371,7 +375,7 @@ static func _ease_out_back(t: float) -> float:
 
 func _build_visuals() -> void:
 	# v1.2.1: 포탈 자신의 시각 요소(프레임·장치·뒷판·표면)는 레이어 2로 둔다.
-	# 메인/에디터 카메라(cull_mask 1|2)에는 보이고, 포탈 SubViewport 카메라(cull_mask 1)에는
+	# 메인/에디터 카메라(cull_mask에 레이어 2 포함)에는 보이고, 포탈 SubViewport 카메라(cull_mask 0xFFFFD: 레이어 2 제외)에는
 	# 출구 포탈 자신의 테두리·뒷판이 비치지 않는다(가상 카메라가 벽 뒤에서 출구 포탈을 통해 방을 본다).
 	_metal_mat = StandardMaterial3D.new()
 	_metal_mat.albedo_color = Color(0.74, 0.82, 0.96)
@@ -617,8 +621,9 @@ func _ensure_subviewport() -> bool:
 	_portal_cam.fov = synced_fov
 	_portal_cam.near = last_near_clip
 	_portal_cam.far = 120.0
-	# 재귀 깊이 1 강제: 레이어 1 월드만 촬영하여 포탈 표면·테두리(레이어 2) 재귀 차단
-	_portal_cam.cull_mask = 1
+	# 재귀 깊이 1 강제: 레이어 2(포탈 표면·테두리)만 빼고 모든 레이어를 촬영해 포탈 재귀를 차단한다.
+	# v1.6.0: 레이어 1 하드코딩 → 0xFFFFD(레이어 2 제외 전 레이어)로 일반화 — 레이어 3+의 물체·이펙트도 포탈 너머에 보인다.
+	_portal_cam.cull_mask = PORTAL_CAM_CULL_MASK
 	# v1.2.1: 메인 뷰포트가 한 번 톤매핑한 포탈 텍스처를 다시 톤매핑하지 않도록
 	# SubViewport는 선형 톤매핑 환경을 쓴다(이중 톤매핑으로 어둡고 뿌옇게 보이던 문제).
 	apply_portal_environment_to_camera(_portal_cam)

@@ -1,11 +1,22 @@
-# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.5.0 — 1인칭 3D + 창작 빈 블록 초원 · 1m 블록 쌓기 · 충전 투척 · 앉아서 작은 포탈 통과
+# 🌀 포탈 크기 퍼즐 (Portal Size Puzzle) v1.6.0 — 1인칭 3D + 모바일 터치 조작감 · 포탈 출구 평면 기물 클립
 
 **색 통일 포탈의 크기 비율(`0.5x ~ 2.0x`)**에 따라 통과한 플레이어·사물의 **크기·이동속도·점프력**이 물리적으로 변환되는 **진짜 1인칭 3D 퍼즐 게임**입니다. (무게 `kg`는 포탈 통과 시 불변)
 
 - 엔진: **Godot 4.7.2** (GDScript · 3D `CharacterBody3D` + `Camera3D` + 거리 LOD `SubViewport` 포탈 투과 · GL Compatibility)
-- 버전: **v1.5.0 창작 빈 블록 초원 · 1m 블록 쌓기/드래그 · 홀드 충전 투척 · 앉아서 작은 포탈 통과 · 큐브 위 이동 수정** + **v1.4.0 스튜디오 모드**(기믹 18종 팔레트 · 프리셋 12종+내 세트 · 템플릿 4종) + **v1.3.0 비주얼 패스** + v1.2.3 기능 전체 유지
+- 버전: **v1.6.0 모바일 시점 screen_relative·화면 폭 비례 감도 · 스틱 DYNAMIC+FOLLOWING·데드존 0.12 · 포탈 출구 평면 기물 클립 · 포탈 카메라 레이어 일반화** + **v1.5.0 창작 빈 블록 초원 · 1m 블록 쌓기/드래그 · 홀드 충전 투척 · 앉아서 작은 포탈 통과** + **v1.4.0 스튜디오 모드**(기믹 18종 팔레트 · 프리셋 12종+내 세트 · 템플릿 4종) + **v1.3.0 비주얼 패스** + v1.2.3 기능 전체 유지
 - 플랫폼: **Windows 64비트 EXE** · **Android APK (디버그 서명)** — GitHub Actions 자동 검증·빌드·릴리스
 - 기존 2D/2.5D 사이드뷰 버전(`v0.1.0 ~ v0.3.0`)은 Git 태그 `v0.3.0` 및 [`docs/legacy-2d/`](docs/legacy-2d/README.md)에 보존되어 있습니다.
+
+---
+
+## v1.6.0 모바일 조작감 · 포탈 출구 평면 기물 클립
+
+- **모바일 시점 회전 = 화면 픽셀(`screen_relative`) + 화면 폭 비례 감도**: 우측 드래그 델타를 콘텐츠 픽셀(`relative`) 대신 화면 픽셀(`InputEventScreenDrag.screen_relative`)로 받고, `scripts/core/input_look_math.gd` 공통 공식으로 `픽셀당 각도 = 270° × (터치 감도 / 0.35) / 화면 폭(px)`을 적용합니다. **기본 0.35에서 화면 가로 전체 스와이프 = 정확히 270°** — 해상도·화면 크기가 다른 기기에서도 같은 비율 스와이프가 같은 각도를 돕니다. 플레이어와 창작 에디터(기본 0.32)가 같은 공식을 쓰며, PC 마우스 경로(`0.009 × mouse_sensitivity`)와 `invert_y`·pitch 클램프는 그대로입니다. 헤드리스·미지원에서는 뷰포트 폭 → 1280px 순으로 폴백합니다.
+- **모바일 이동 스틱 DYNAMIC + FOLLOWING + 데드존 0.12**: 왼쪽 45% 화면을 누른 자리가 스틱 원점이 되고(누른 순간 이동 0 — 튀지 않음), 길이 0.12 미만은 데드존으로 0, 이상은 `(len-0.12)/(1-0.12)`로 0~1 재매핑합니다. 손가락이 반지름(68px) 밖으로 나가면 원점이 손가락을 따라가 knob이 항상 테두리에 붙습니다. 손을 떼면 기본 위치(왼쪽 아래)로 복귀합니다. `simulate_stick`·`simulate_look_drag`·`simulate_button` 공개 API와 신호는 그대로입니다.
+- **포탈 출구 평면 기물 클립**: 큐브·구·인벤토리 아이템·중량 기물의 시각 재질(`scripts/objects/prop_clip_material.gd` — 조명 lit 셰이더 + 발광 unshaded 셰이더)에 블록과 같은 `portal_clip_discard()`(포탈 가상 카메라 && 카메라가 평면 뒤 && 조각이 평면 뒤일 때만 `discard`)를 넣었습니다. 출구 평면에 걸친 기물의 벽 속 부분이 포탈 뷰에 비치지 않고 평면에서 미끄러져 나오듯 보입니다. `PortalManager`가 포탈 쌍 활성 시 블록과 기물(`portal_clip_objects` 그룹) 재질 모두에 출구 평면 2개를 동기화하고(평면 시그니처 캐시), 포탈이 없으면 count 0으로 끕니다. 외형 값(금속·거칠기·발광·림·클리어코트·텍스처·노멀맵, 무게 등급별 색)은 StandardMaterial3D 시절과 동일합니다.
+- **포탈 카메라 레이어 일반화**: 포탈 가상 카메라 `cull_mask = 0xFFFFD`(레이어 2 포탈 비주얼만 제외한 전 레이어). 레이어 1 하드코딩을 없애 레이어 3+ 물체·이펙트도 포탈 너머에 보이며, 블록·기물 클립 조건 `(CAMERA_VISIBLE_LAYERS & 2u) == 0u`는 그대로 성립합니다. 메인 플레이어·에디터 카메라(`1 | 2`)는 레이어 2를 보므로 클리핑이 절대 켜지지 않습니다.
+- **검증**: 헤드리스 **943 passed, 0 failed** (v1.5.0 866 + 신규 29절 77건), `--selftest` ALL OK. Xvfb + GL Compatibility(llvmpipe) 실제 렌더에서 기물 셰이더 컴파일 오류 0건과 클립 ON/OFF 스크린샷 차이를 확인(`tools/verify_v160_render.gd`).
+- **한계**: 실제 기기 터치 손맛은 사용자 기기에서 확인이 필요하고, 평면에서 잘린 단면을 채우는 stencil/cap 처리는 없습니다(잘린 면을 정면으로 보는 각도에서 속이 빈 듯 보일 수 있음). 창작 에디터의 터치 이동 스틱은 배치 드래그 제스처와 얽혀 기존 동작을 유지했습니다.
 
 ---
 
@@ -78,7 +89,8 @@
 | `F1` / `F3` / `F5` | PC 개발자 패널(기본 OFF) / 디버그 오버레이 / JSON 핫리로드 |
 
 ### 모바일 (터치 환경 자동 감지 · Android 기본 안전 모드)
-- **좌측 가상 스틱** 이동 · **우측 영역 드래그** 시점 회전
+- **좌측 가상 스틱** 이동 — v1.6.0: **DYNAMIC**(누른 자리가 원점, 누른 순간 이동 0) + **FOLLOWING**(반지름 밖으로 밀면 원점이 따라옴) + 데드존 0.12
+- **우측 영역 드래그** 시점 회전 — v1.6.0: 화면 픽셀(`screen_relative`) 기준, **화면 가로 전체 스와이프 = 270°**(감도 0.35) · 화면 크기와 무관하게 같은 비율 = 같은 각도
 - **우측 버튼**: 포탈(통일) · 배율 · `Q` 회수(바라보는 포탈만) · `F` 잡기/던지기 · `C` 앉기 토글 · 점프 · `Tab` 정보 · `X` 스킬 트리 · 리셋 · 메뉴
 - Android 첫 실행은 안정성을 위해 **안전 모드(`SubViewport OFF`, `MSAA 0`)**로 시작하며 설정 메뉴에서 자유롭게 전환할 수 있습니다.
 
@@ -174,6 +186,7 @@ scripts/
     skill_tree.gd                 단계적 해금 스킬 트리 데이터 및 툴팁
     player_inventory.gd           9칸 퀵슬롯 경량 아이템 인벤토리
     story_dialogue.gd             12개 테스트룸 한국어 대사 및 청출어람 엔딩
+    input_look_math.gd            v1.6.0 터치 시점 화면 폭 비례 감도 공통 공식(플레이어·에디터)
   editor/
     stage_serializer.gd           JSON v1 직렬화·엄격 검증·inventory 하위 호환
     custom_stage_store.gd         user://custom_stages/ 및 res://levels/custom/ CRUD
@@ -190,6 +203,7 @@ scripts/
     player_controller.gd          1인칭 CharacterBody3D (뷰모델 제거·앉기/달리기·잡기/던지기·노클립/무적)
   objects/
     grabbable_cube.gd             무게 불변 물리 오브젝트(인벤토리 아이템/큰 기물 · 큐브 vs 구 굴림)
+    prop_clip_material.gd         v1.6.0 기물 셰이더 재질(lit·unshaded) + 포탈 출구 평면 클립
     pressure_plate.gd / door_gate.gd / exit_trigger.gd
   levels/
     level_catalog.gd / chamber_builder.gd
@@ -199,11 +213,12 @@ scripts/
 assets/icons/skills/              스킬 아이콘 6종 (128px·256px PNG)
 tools/
   gen_skill_icons.py              스킬 아이콘 생성기(PIL) · capture_v130.gd/run_capture.sh — Xvfb 실제 렌더 스크린샷
+  verify_v160_render.gd           v1.6.0 Xvfb(llvmpipe) 렌더 검증 — 기물 셰이더 컴파일·클립 ON/OFF 비교
 tests/
-  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (866 checks)
+  test_runner.gd                  Godot --headless 단위/통합 자동 테스트 (943 checks)
 docs/
   legacy-2d/                      v0.1.0~v0.3.0 2D 버전 기록
-  release-notes-v1.0.0.md ~ v1.2.3.md / v1.3.0.md / v1.4.0.md / v1.5.0.md
+  release-notes-v1.0.0.md ~ v1.2.3.md / v1.3.0.md / v1.4.0.md / v1.5.0.md / v1.6.0.md
 ```
 
 ---
@@ -222,5 +237,5 @@ godot --headless --path . --export-debug "Android" build/PortalPuzzle-debug.apk
 
 ## 다운로드 · 라이선스
 
-- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.5.0-win64.exe` 또는 `PortalPuzzle-v1.5.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
+- [GitHub Releases](https://github.com/seabar18lom-alt/Puzzle-Portal-/releases/latest)에서 `PortalPuzzle-v1.6.0-win64.exe` 또는 `PortalPuzzle-v1.6.0-android-debug.apk`를 다운로드해 바로 실행할 수 있습니다.
 - 외부 CC0/OFL 에셋 출처는 [`CREDITS.md`](CREDITS.md)를 참고하세요.

@@ -86,7 +86,7 @@ func show_main_menu() -> void:
 	visible = true
 	_clear_content()
 
-	_add_title("포탈 크기 퍼즐 v1.5.0", UiThemeRef.CYAN, 30)
+	_add_title("포탈 크기 퍼즐 v1.6.0", UiThemeRef.CYAN, 30)
 	_add_subtitle("1인칭 3D 공간 비율 퍼즐 · 12개 본편 테스트룸 + 스튜디오(창작) 모드 기믹 17종·프리셋·템플릿")
 
 	var cleared_count := _count_cleared()
@@ -197,7 +197,7 @@ func show_settings(from_pause: bool) -> void:
 	visible = true
 	_clear_content()
 
-	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.5.0)", UiThemeRef.CYAN, 22)
+	_add_title("감도 · 조작 · 그래픽 · 오디오 설정 (v1.6.0)", UiThemeRef.CYAN, 22)
 	if _settings == null:
 		return
 	var is_mobile := SettingsRef.is_mobile_platform()

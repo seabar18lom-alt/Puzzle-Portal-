@@ -1,6 +1,7 @@
 class_name PortalGame
 extends Node3D
-## 포탈 크기 퍼즐 v1.5.0 — 1인칭 3D 메인 게임 + 스튜디오(창작) 모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## 포탈 크기 퍼즐 v1.6.0 — 1인칭 3D 메인 게임 + 스튜디오(창작) 모드 + 크래시 로거 + PC 개발자 패널(F1/F3/F5).
+## - [v1.6.0] 모바일 시점 screen_relative·화면 폭 비례 감도(270°) · 스틱 DYNAMIC+FOLLOWING·데드존 0.12 · 포탈 출구 평면 기물 클립 · 포탈 카메라 cull_mask 0xFFFFD
 ## - [v1.5.0] 창작 기본 스타터 = 포탈 가능 1m 타일 블록 초원(패널·스폰·출구 기본 없음, 자유 삭제/추가) · 1m 블록 면 맞춤 쌓기/드래그 채우기 · 홀드 충전 투척(1.0→1.8x) · 앉은 자세로 작은 포탈 통과 · 든 기물을 밟으면 자동 내려놓기
 ## - [v1.3.0] 비주얼 패스 — 포탈 3D 프레임/볼텍스 셰이더/열기·닫기 연출 · 스킬 6종 이펙트 · HUD·스킬 아이콘 · 기물 3D 모델
 ## - [v1.2.0] 호스트 문턱 충돌 예외(진짜 뚫림) · 속도/각속도 보존 텔레포트 · 큐브 들고 통과 · 다단계 Bump 배치 보정
@@ -670,7 +671,7 @@ func hot_reload_current_json() -> bool:
 func open_log_viewer() -> void:
 	var cr := _get_crash_reporter()
 	var summary := {
-		"app_version": "1.5.0",
+		"app_version": "1.6.0",
 		"os": OS.get_name(),
 		"model": OS.get_model_name(),
 		"renderer": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "gl_compatibility")),

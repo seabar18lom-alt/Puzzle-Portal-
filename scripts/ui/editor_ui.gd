@@ -1250,7 +1250,8 @@ func _input(event: InputEvent) -> void:
 		if drag.index == _stick_touch_idx:
 			_update_stick(drag.position)
 		elif drag.index == _look_touch_idx:
-			emit_signal("touch_look_dragged", drag.relative)
+			# v1.6.0: 화면 픽셀 기준 screen_relative (창작 에디터 시점도 플레이어와 같은 화면 폭 비례 감도)
+			emit_signal("touch_look_dragged", drag.screen_relative)
 
 
 func _update_stick(pos: Vector2) -> void:

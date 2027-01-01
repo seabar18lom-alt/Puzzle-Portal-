@@ -246,7 +246,7 @@ static func plane_signed_distance(plane: Vector4, point_world: Vector3) -> float
 ## - cam_layers: 렌더 중인 카메라의 cull_mask(셰이더의 CAMERA_VISIBLE_LAYERS). 레이어 2(포탈 비주얼)를
 ##   포함한 메인·에디터 카메라(cull_mask 1|2 = 3)는 절대 클리핑하지 않는다 — 플레이어가 포탈이 붙은 얇은
 ##   플랫폼의 반대편에 서서 평면 뒤에 있어도 메인 화면의 벽·바닥이 사라지지 않게 한다.
-## - 포탈 SubViewport 카메라(cull_mask 1)만, 그리고 카메라가 그 포탈 평면 뒤에 있을 때만 평면보다 뒤에 있는 조각을 자른다.
+## - 포탈 SubViewport 카메라(cull_mask 0xFFFFD = 레이어 2 제외)만, 그리고 카메라가 그 포탈 평면 뒤에 있을 때만 평면보다 뒤에 있는 조각을 자른다.
 static func should_clip_fragment(
 	camera_pos: Vector3,
 	point_world: Vector3,
